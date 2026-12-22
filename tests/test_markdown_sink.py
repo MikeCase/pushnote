@@ -1,0 +1,64 @@
+from datetime import datetime
+from pathlib import Path
+
+from pushnote.config import Config
+from pushnote.context import Context
+from pushnote.note import Note
+from pushnote.sinks import MarkdownSink, create_sink
+
+
+def make_note(text: str, day: int, minute: int = 32) -> Note:
+    return Note(
+        id=f"id-{day}-{minute}",
+        created_at=datetime(2026, 12, day, 14, minute),
+        text=text,
+        context=Context(repo="pushnote"),
+    )
+
+
+def test_creates_dir_and_file_with_heading(tmp_path):
+    target = tmp_path / "daily"
+    sink = MarkdownSink({"dir": str(target)})
+    receipt = sink.add_note(make_note("hello world", 22))
+    path = target / "2026-12-22.md"
+    assert receipt.id == "id-22-32"
+    assert receipt.path == str(path)
+    assert path.read_text(encoding="utf-8") == (
+        "# 2026-12-22\n\n- 14:32 — hello world\n  `pushnote` · repo `pushnote`\n"
+    )
+
+
+def test_appends_without_repeating_heading(tmp_path):
+    sink = MarkdownSink({"dir": str(tmp_path)})
+    sink.add_note(make_note("first", 22, 10))
+    sink.add_note(make_note("second", 22, 11))
+    content = (tmp_path / "2026-12-22.md").read_text(encoding="utf-8")
+    assert content.count("# 2026-12-22") == 1
+    assert content == (
+        "# 2026-12-22\n\n"
+        "- 14:10 — first\n"
+        "  `pushnote` · repo `pushnote`\n"
+        "- 14:11 — second\n"
+        "  `pushnote` · repo `pushnote`\n"
+    )
+
+
+def test_separate_files_per_day(tmp_path):
+    sink = MarkdownSink({"dir": str(tmp_path)})
+    sink.add_note(make_note("day one", 22))
+    sink.add_note(make_note("day two", 23))
+    assert (tmp_path / "2026-12-22.md").is_file()
+    assert (tmp_path / "2026-12-23.md").is_file()
+    assert "day two" not in (tmp_path / "2026-12-22.md").read_text(encoding="utf-8")
+
+
+def test_default_dir_is_expanded_without_touching_disk():
+    sink = MarkdownSink({})
+    assert sink.dir == Path("~/notes/daily").expanduser()
+
+
+def test_factory_creates_markdown_sink(tmp_path):
+    cfg = Config(sink="markdown", sinks={"markdown": {"dir": str(tmp_path / "notes")}})
+    sink = create_sink(cfg)
+    assert isinstance(sink, MarkdownSink)
+    assert sink.dir == tmp_path / "notes"

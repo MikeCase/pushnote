@@ -1,0 +1,345 @@
+"""Pushnote CLI: daemon, toggle, status, cancel, last, sinks, doctor."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+from . import __version__, ipc, paths
+from .config import ConfigError, load_config
+from .daemon import Daemon
+from .log import setup_logging
+
+
+def _print_ipc_error(cmd: str, exc: Exception) -> None:
+    print(f"pushnote: {exc}", file=sys.stderr)
+    if cmd == "toggle":
+        print(
+            "pushnote: start the daemon first: `pushnote daemon` "
+            "(or `systemctl --user start pushnote`)",
+            file=sys.stderr,
+        )
+
+
+def _where(last: dict | None) -> str:
+    if not last:
+        return ""
+    where = last.get("where") or {}
+    return str(
+        where.get("path")
+        or where.get("url")
+        or where.get("id")
+        or last.get("sink")
+        or ""
+    )
+
+
+def cmd_toggle(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("toggle", timeout=1.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("toggle", exc)
+        return 1
+    if not resp.get("ok"):
+        print(f"pushnote: {resp.get('error', 'request failed')}", file=sys.stderr)
+        return 1
+    action = resp.get("action", "")
+    state = resp.get("state", "")
+    if action == "ignored":
+        print(f"pushnote: ignored (debounced), state={state}")
+    elif action == "start":
+        print("pushnote: recording — press the hotkey again to stop")
+    elif action == "stop":
+        print("pushnote: transcribing…")
+    elif action == "cancel":
+        print("pushnote: cancelled in-flight note")
+    else:
+        print(f"pushnote: {action or 'ok'} (state={state})")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("status", timeout=2.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("status", exc)
+        return 1
+    print(f"state: {resp.get('state', 'unknown')}")
+    last = resp.get("last")
+    if last:
+        print(f"last: {last.get('created_at', '')} {last.get('text', '')!r}")
+        print(f"  where: {_where(last)}")
+    else:
+        print("last: (none)")
+    return 0
+
+
+def cmd_cancel(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("cancel", timeout=1.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("cancel", exc)
+        return 1
+    if not resp.get("ok"):
+        print(f"pushnote: {resp.get('error', 'request failed')}", file=sys.stderr)
+        return 1
+    if resp.get("cancelled"):
+        print("pushnote: cancelled")
+    else:
+        print("pushnote: nothing to cancel")
+    return 0
+
+
+def cmd_last(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("last", timeout=2.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("last", exc)
+        return 1
+    note = resp.get("note")
+    if not note:
+        print("pushnote: no notes saved yet")
+        return 0
+    print(f"{note.get('created_at', '')} — {note.get('text', '')}")
+    where = _where(note)
+    if where:
+        print(f"  {note.get('sink', '')}: {where}")
+    ctx = note.get("context") or {}
+    chips = [f"{k}={ctx[k]}" for k in ("repo", "branch", "file", "app") if ctx.get(k)]
+    if chips:
+        print("  context: " + " · ".join(chips))
+    return 0
+
+
+def cmd_sinks(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("sinks", timeout=1.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("sinks", exc)
+        return 1
+    print(f"configured: {resp.get('configured', '')}")
+    print("available: " + ", ".join(resp.get("available", [])))
+    return 0
+
+
+def cmd_daemon(args: argparse.Namespace) -> int:
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        print(f"pushnote: {exc}", file=sys.stderr)
+        return 1
+
+    setup_logging(paths.state_dir(), args.log_level)
+    log = logging.getLogger("pushnote.daemon")
+
+    runtime_base = paths.runtime_base()
+    kwargs: dict = {}
+    if args.stub:
+        from .stub import StubAudio, StubNotifier, StubSTT
+
+        kwargs["audio"] = StubAudio(runtime_base / "pushnote")
+        kwargs["stt"] = StubSTT()
+        kwargs["notifier"] = StubNotifier(log.getChild("stub"))
+
+    try:
+        daemon = Daemon(cfg, **kwargs)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("failed to initialise daemon: %s", exc)
+        print(f"pushnote: failed to start daemon: {exc}", file=sys.stderr)
+        return 1
+
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def _handle_term(signum, frame):  # noqa: ARG001
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _handle_term)
+    log.info(
+        "daemon starting pid=%d socket=%s config=%s sink=%s",
+        os.getpid(),
+        daemon.socket_path,
+        cfg.path,
+        cfg.sink,
+    )
+    try:
+        daemon.serve_forever()
+    except KeyboardInterrupt:
+        log.info("daemon stopping")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        daemon.stop()
+    return 0
+
+
+def _which(name: str) -> str:
+    return shutil.which(name) or "MISSING"
+
+
+def _default_source() -> str:
+    if shutil.which("pactl"):
+        try:
+            cp = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            if cp.returncode == 0 and cp.stdout.strip():
+                return cp.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if shutil.which("wpctl"):
+        try:
+            cp = subprocess.run(
+                ["wpctl", "status"],
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            if cp.returncode == 0:
+                in_sources = False
+                for line in cp.stdout.splitlines():
+                    if line.strip().startswith("Sources:"):
+                        in_sources = True
+                        continue
+                    if in_sources:
+                        if line.strip().startswith(("Sinks:", "Filters:", "Streams:")):
+                            break
+                        if "*" in line:
+                            return line.strip().lstrip(" *").replace("*", "").strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return "unknown"
+
+
+def _cuda_device_count() -> str:
+    try:
+        import ctranslate2
+
+        return str(ctranslate2.get_cuda_device_count())
+    except Exception as exc:  # noqa: BLE001
+        return f"error ({exc})"
+
+
+def _model_cache_info(model: str) -> tuple[str | None, Path | None]:
+    repo_id: str | None = None
+    try:
+        from faster_whisper.utils import _MODELS  # type: ignore[attr-defined]
+
+        repo_id = _MODELS.get(model)
+    except Exception:  # noqa: BLE001
+        repo_id = None
+    if not repo_id and "/" in model:
+        repo_id = model
+    if not repo_id:
+        return None, None
+    if os.environ.get("HF_HUB_CACHE"):
+        hub = Path(os.environ["HF_HUB_CACHE"]).expanduser()
+    else:
+        hf_home = Path(
+            os.environ.get("HF_HOME") or (Path.home() / ".cache" / "huggingface")
+        ).expanduser()
+        hub = hf_home / "hub"
+    cache = hub / ("models--" + repo_id.replace("/", "--"))
+    return repo_id, cache
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    print(f"pushnote {__version__}")
+    cfg_path = paths.config_path()
+    cfg = None
+    status = "found" if cfg_path.is_file() else "not found (using defaults)"
+    print(f"config: {cfg_path} [{status}]")
+    try:
+        cfg = load_config(cfg_path)
+        print(
+            f"  sink={cfg.sink} source={cfg.audio.source or '(PipeWire default)'} "
+            f"stt.model={cfg.stt.model} stt.device={cfg.stt.device} "
+            f"preview.mode={cfg.preview.mode}"
+        )
+    except ConfigError as exc:
+        print(f"  error: {exc}")
+
+    for tool in ("pw-record", "kdialog", "notify-send", "xprop", "git"):
+        print(f"{tool}: {_which(tool)}")
+
+    print(f"default source: {_default_source()}")
+    print(f"cuda devices (ctranslate2): {_cuda_device_count()}")
+
+    model = cfg.stt.model if cfg else "large-v3-turbo"
+    repo_id, cache = _model_cache_info(model)
+    if repo_id and cache:
+        state = "found" if cache.exists() else "missing"
+        print(f"model cache ({repo_id}): {cache} [{state}]")
+    else:
+        print(f"model cache: unknown for model {model!r}")
+
+    sock = paths.socket_path()
+    try:
+        resp = ipc.request("status", timeout=0.3)
+        print(f"daemon: running at {sock} (state={resp.get('state', '?')})")
+    except ipc.IpcError:
+        print(f"daemon: not running ({sock})")
+
+    print("KDE shortcut setup:")
+    print("  System Settings → Shortcuts → Custom → New → Command")
+    print("  Command: pushnote toggle")
+    print("  Trigger: Meta+Alt+N (suggested)")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pushnote", description="Push-to-talk scratchpad"
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"pushnote {__version__}"
+    )
+    sub = parser.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("daemon", help="run the pushnote daemon in the foreground")
+    p.add_argument("--log-level", default="INFO", help="log level (default: INFO)")
+    p.add_argument("--stub", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(handler=cmd_daemon)
+
+    p = sub.add_parser("toggle", help="hotkey command: start/stop/cancel")
+    p.set_defaults(handler=cmd_toggle)
+
+    p = sub.add_parser("status", help="show daemon state and last note summary")
+    p.set_defaults(handler=cmd_status)
+
+    p = sub.add_parser("cancel", help="cancel the in-flight note")
+    p.set_defaults(handler=cmd_cancel)
+
+    p = sub.add_parser("last", help="show the last saved note")
+    p.set_defaults(handler=cmd_last)
+
+    p = sub.add_parser("sinks", help="show configured and available sinks")
+    p.set_defaults(handler=cmd_sinks)
+
+    p = sub.add_parser("doctor", help="check dependencies and configuration")
+    p.set_defaults(handler=cmd_doctor)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    handler = getattr(args, "handler", None)
+    if handler is None:
+        parser.print_help()
+        return 0
+    return handler(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

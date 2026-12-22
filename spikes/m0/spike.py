@@ -48,7 +48,7 @@ def record(
         deadline = t0 + 30
         ignore_until = t0 + 0.6  # skip pw-record startup click
         # read in ~0.1s blocks (1600 samples = 3200 bytes)
-        hold = 1200
+        hold = 2500
         while time.monotonic() < deadline:
             block = p.stdout.read(3200)
             if not block:

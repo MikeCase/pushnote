@@ -3,3 +3,6 @@ __pycache__/
 *.wav
 *.raw
 spikes/m0/.venv/
+.pytest_cache/
+*.pyc
+*.egg-info/
