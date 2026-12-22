@@ -69,6 +69,13 @@ mkdir -p ~/.config/systemd/user
 cp packaging/pushnote.service packaging/pushnote-tray.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now pushnote.service pushnote-tray.service
+
+# Icons + desktop entry (launcher entry opens Settings)
+mkdir -p ~/.local/share/icons ~/.local/share/applications
+cp -r overlay/packaging/icons/hicolor ~/.local/share/icons/
+install -Dm644 overlay/packaging/pushnote.desktop ~/.local/share/applications/pushnote.desktop
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
+kbuildsycoca5 --noincremental 2>/dev/null || true
 ```
 
 Bind the hotkey: **System Settings → Shortcuts → Custom → New → Command**,
@@ -116,6 +123,12 @@ CLI verbs: `pushnote toggle`, `status`, `cancel`, `retry`, `last`, `sinks`,
 
 The recording pill is a small non-activating overlay that stays visible while
 pushnote is listening, with a ticking timer.
+
+The tray icon is the pushnote mark (a dark note tile with amber voice bars;
+recording swaps the bars for a lit amber dot), and `pushnote-tray --settings`
+(used by the desktop entry) hands off to the running tray so there is only one
+tray per session. The full-colour app icon is used for the Settings
+window/taskbar icon and the launcher entry.
 
 ## Notes app sinks
 

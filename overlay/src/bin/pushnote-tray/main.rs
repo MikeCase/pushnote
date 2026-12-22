@@ -11,6 +11,7 @@
 mod theme;
 
 mod config_model;
+mod control;
 mod ipc;
 mod model;
 mod panes;
@@ -45,6 +46,54 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     ("audio", |s| s.pane = Pane::Audio),
     ("stt", |s| s.pane = Pane::Stt),
     ("preview", |s| s.pane = Pane::Preview),
+    // Notes apps: a longer list with Command and Webhook filled in. New apps are appended to the
+    // list; the scene moves them to the top so a single snapshot shows them.
+    ("five", |s| {
+        s.pane = Pane::Apps;
+        s.add_sink("command");
+        s.add_sink("webhook");
+        s.draft.set_field_text("command", "command", "~/bin/add-to-my-notes");
+        s.draft.set_field_text("webhook", "url", "https://hooks.example.test/pushnote");
+        s.draft.set_field_text("webhook", "headers", "{\"Authorization\":\"Bearer 9f2c…\"}");
+        s.draft.sinks.rotate_right(2);
+    }),
+    // A plugin type with its own fields, brought to the top for the snapshot.
+    ("plugin", |s| {
+        s.pane = Pane::Apps;
+        s.add_sink("myapp");
+        s.draft.sinks.rotate_right(1);
+    }),
+    // The Add notes app chooser over the pane.
+    ("add", |s| {
+        s.pane = Pane::Apps;
+        s.open_add();
+    }),
+    // A freshly added Webhook app: URL is required and still empty, so Save reports it.
+    ("missing", |s| {
+        s.pane = Pane::Apps;
+        s.add_sink("webhook");
+        s.draft.sinks.rotate_right(1);
+        s.request_save();
+    }),
+    // Default moved to Anchor: its switch is locked on, Notecraft offers "Make default".
+    ("default-anchor", |s| {
+        s.pane = Pane::Apps;
+        s.choose_default("anchor");
+    }),
+    // Default removed: the next enabled app takes over.
+    ("removed", |s| {
+        s.pane = Pane::Apps;
+        s.remove_sink("notecraft");
+    }),
+    // Every notes app removed: the empty state plus the list-level error from a save attempt.
+    ("empty", |s| {
+        s.pane = Pane::Apps;
+        let ids: Vec<String> = s.draft.sinks.iter().map(|instance| instance.id.clone()).collect();
+        for id in ids {
+            s.remove_sink(&id);
+        }
+        s.request_save();
+    }),
     ("dirty", |s| {
         s.pane = Pane::Audio;
         s.draft.silence_hold_ms.replace_text("900");
@@ -82,6 +131,23 @@ fn main() {
             std::process::exit(2);
         }
     };
+    // One tray per session: a second launch (desktop entry, `--settings`) asks the running tray
+    // to open its Settings window and exits. Fixture runs never touch the session socket.
+    let (owner, listener) = if fixture.is_some() {
+        (false, None)
+    } else {
+        match control::claim() {
+            control::Claim::Owner(listener) => (true, Some(listener)),
+            control::Claim::HandedOver => return,
+            control::Claim::Unavailable => (false, None),
+        }
+    };
+    let want_settings = std::env::var_os("PUSHNOTE_TRAY_OPEN").is_some()
+        || std::env::args().any(|arg| arg == "--settings");
+    // The pushnote mark in the window's title bar and window switcher.
+    if let Err(err) = rune::set_app_icon(model::APP_ICON_PNG.to_vec()) {
+        eprintln!("pushnote-tray: couldn't set the window icon: {err}");
+    }
     rune::run_windows_with(RunOptions { accessory: true }, move |_displays| {
         let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
         let mut state = State::new(jobs_tx.clone());
@@ -134,8 +200,11 @@ fn main() {
             let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
             let shared: Arc<Mutex<DaemonStatus>> = Arc::new(Mutex::new(DaemonStatus::default()));
             start_tray(app_handle.clone(), jobs_tx.clone(), tray_slot.clone(), shared.clone());
+            if let Some(listener) = listener {
+                control::serve(listener, jobs_tx.clone(), app_handle.clone());
+            }
             spawn_worker(app_handle, jobs_rx, tray_slot, shared, pill);
-            if std::env::var_os("PUSHNOTE_TRAY_OPEN").is_some() {
+            if want_settings {
                 let _ = jobs_tx.send(Job::OpenSettings);
             }
             return vec![WindowSpec::from_app("settings", app)];
@@ -149,6 +218,9 @@ fn main() {
         drop(jobs_rx);
         vec![WindowSpec::from_app("settings", app)]
     });
+    if owner {
+        let _ = std::fs::remove_file(control::socket_path());
+    }
 }
 
 /// Closing the settings window hides it; the tray keeps running and the next open reloads.
@@ -167,7 +239,7 @@ fn start_tray(
     tray_slot: Arc<Mutex<Option<Tray>>>,
     shared: Arc<Mutex<DaemonStatus>>,
 ) {
-    let spec = TraySpec::new("pushnote-tray", "Pushnote", model::tray_icon())
+    let spec = TraySpec::new("pushnote-tray", "Pushnote", model::tray_icon(false))
         .icon_name(model::ICON_IDLE)
         .tooltip("Pushnote")
         .menu(model::tray_menu(&DaemonStatus::default()));
@@ -314,7 +386,12 @@ impl Worker {
             {
                 tray.set_menu(model::tray_menu(status));
                 tray.set_tooltip(model::tray_tooltip(status));
+                // The recording mark: symbolic ring-and-dot where the theme has it, else the
+                // coloured pixmaps (the note tile with one lit amber dot).
                 tray.set_icon_name(icon_name.to_owned());
+                if let Err(err) = tray.set_icon(model::tray_icon(status.recording())) {
+                    eprintln!("pushnote-tray: couldn't update the tray icon: {err}");
+                }
             }
             let status_for_ui = status.clone();
             self.app.update(move |s, _| s.on_status(status_for_ui.clone()));

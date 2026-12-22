@@ -235,13 +235,15 @@ pub fn finish(s: &mut State, tx: &mut Tx, action: Action) {
 /// The one stdout line for an answer: `action`, `text` (save only) and, when the payload named
 /// destinations, the selected `destination` id.
 fn answer_line(action: Action, text: &str, destination: Option<&str>) -> String {
+    // Keys keep insertion order (serde_json's `preserve_order`): action, destination, text —
+    // the same shape the README shows.
     let mut answer = Map::new();
     answer.insert("action".into(), json!(action.name()));
-    if action == Action::Save {
-        answer.insert("text".into(), json!(text));
-    }
     if let Some(id) = destination {
         answer.insert("destination".into(), json!(id));
+    }
+    if action == Action::Save {
+        answer.insert("text".into(), json!(text));
     }
     Value::Object(answer).to_string()
 }

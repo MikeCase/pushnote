@@ -251,3 +251,11 @@ pub const ERROR: TextStyle = TextStyle::new(11.5, 400.0).lh(15.0);
 pub const BADGE: TextStyle = TextStyle::new(9.5, 600.0).tracking(0.9);
 /// Version and config path in the sidebar foot.
 pub const FOOT_MONO: TextStyle = TextStyle::new(10.0, 400.0).lh(14.0).mono();
+/// Small header buttons inside a notes-app card ("Make default", "Remove").
+pub const SMALL_BUTTON: TextStyle = TextStyle::new(11.5, 500.0);
+/// The full-width "Add notes app" button.
+pub const ADD_BUTTON: TextStyle = TextStyle::new(12.5, 500.0);
+/// Upper-case type tag beside a notes app's description ("NOTECRAFT").
+pub const TYPE_TAG: TextStyle = TextStyle::new(9.5, 600.0).tracking(1.0);
+/// A type's name in the "Add notes app" chooser.
+pub const CHOOSER_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0);

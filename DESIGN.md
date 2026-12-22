@@ -399,7 +399,13 @@ URL. Optional later: tag captures `voice` so they're filterable.
   outbox), and a persistent non-activating recording pill overlay while the
   daemon is recording. `enabled_sinks` controls which sinks appear in the
   preview destination picker. README, packaging units and public-release
-  defaults (Anchor default URL `http://localhost:3240`).
+  defaults (Anchor default URL `http://localhost:3240`). Notes-apps pane became
+  dynamic: sink types + instances, Add notes app chooser, remove/default,
+  schema-driven fields; built-in Command/Webhook sink types and Python sink
+  plugins (`docs/plugins.md`, `examples/plugins/`); config schema v2 with
+  migration. Brand mark (note tile + amber voice bars / recording dot) used for
+  app icon, window/taskbar icon, and tray icon (idle/recording variants);
+  icons + desktop entry in `overlay/packaging/`.
 - **M4 — polish:** prompt-bias glossary, silence auto-stop, start/stop sounds,
   tray indicator, systemd unit, `last`/`retry` CLI.
 

@@ -1,15 +1,24 @@
 //! The four settings panes: Notes apps, Audio, Speech to text, Preview & outbox. Each is a
 //! column of cards built from `widgets` and driven by `State`'s draft.
 
-use rune::{col, edit_access, el, row, text, El, TextEdit};
+use rune::{Color, Cursor, El, ScrollSpec, TextEdit, Tx, col, edit_access, edit_access_opt, el, row, spacer, text};
 
-use crate::config_model::{EnabledSink, Field, PAGE_FORMATS};
+use crate::config_model::{Field, FieldControl, SinkField, SinkInstance};
+use crate::model::{FieldKind, FieldOption};
 use crate::state::Pane;
 use crate::theme as t;
 use crate::widgets::{
-    card, dim, pills, row_block, row_two, section, switch, text_field, Choice, FieldOpts,
+    card, dim, ghost_small_button, pills, row_block, row_two, section, switch, text_field,
+    text_field_opt, Choice, FieldOpts, FIELD_HEIGHT,
 };
 use crate::State;
+
+/// Width of a free-text field in a notes-app card.
+const TEXT_FIELD_W: f32 = 260.0;
+/// Width of a number field in a notes-app card.
+const NUMBER_FIELD_W: f32 = 92.0;
+/// Width of a notes app's name field in its card header.
+const NAME_FIELD_W: f32 = 180.0;
 
 pub fn pane(s: &State) -> El {
     match s.pane {
@@ -22,30 +31,6 @@ pub fn pane(s: &State) -> El {
 
 fn pane_col(key: &'static str, sections: Vec<El>) -> El {
     col().key(key).w_full().gap(18.0).children(sections)
-}
-
-fn section_with_note(key: &'static str, title: &str, note: &str, body: El) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .gap(7.0)
-        .child(
-            col()
-                .gap(3.0)
-                .ml(12.0)
-                .child(
-                    text(title.to_uppercase())
-                        .font(t::SECTION)
-                        .color(t::ink_muted()),
-                )
-                .child(
-                    text(note.to_owned())
-                        .font(t::DESC)
-                        .color(t::ink_faint())
-                        .wrap(),
-                ),
-        )
-        .child(body)
 }
 
 /// A text field row with its label, description, error message and dim state.
@@ -100,7 +85,7 @@ fn number_row(
     let mut control = row().items_center().gap(6.0).child(input);
     if let Some(unit) = unit {
         control = control.child(
-            el().h(32.0)
+            el().h(FIELD_HEIGHT)
                 .items_center()
                 .child(text(unit).font(t::UNIT).color(t::ink_muted())),
         );
@@ -110,7 +95,8 @@ fn number_row(
 
 // ---------------------------------------------------------------- Notes apps
 
-fn badge(text_value: &'static str) -> El {
+/// A small "Default" badge for the default notes app.
+fn badge(label: &'static str) -> El {
     el().key("badge")
         .h(20.0)
         .px(7.0)
@@ -118,72 +104,154 @@ fn badge(text_value: &'static str) -> El {
         .center()
         .fill(t::chosen_fill())
         .border(1.0, t::chosen_edge())
-        .child(text(text_value).font(t::BADGE).color(t::amber()))
+        .child(text(label).font(t::BADGE).color(t::amber()))
 }
 
 fn apps(s: &State) -> El {
-    let choices: Vec<Choice> = s
-        .draft
-        .enabled
-        .iter()
-        .map(|row| Choice::new(row.id.clone(), row.label.clone()))
-        .collect();
-    let picker = pills("default-sink", choices, &s.draft.sink, false, |s, id| {
-        s.choose_default(id)
-    });
-    let default_card = section(
-        "default-section",
-        "Default notes app",
-        vec![row_block(
-            "default-row",
-            "New notes go to",
-            Some("Every note is filed here unless you pick another app in the preview. The default app always stays enabled."),
-            picker,
-        )],
-    );
-
-    let cards: Vec<El> = s
-        .draft
-        .enabled
-        .iter()
-        .map(|row| sink_card(s, row))
-        .collect();
-    let apps_section = section_with_note(
-        "apps-section",
-        "Notes apps",
-        "Apps that are on show up in the preview's destination picker.",
-        col().key("sink-cards").w_full().gap(10.0).children(cards),
-    );
-
-    pane_col("pane-apps", vec![default_card, apps_section])
+    // Header: what the list means on the left, the Add button on the right (always in view).
+    let intro = text("Apps that are on show up in the preview's destination picker. The default app files notes unless you pick another one there.".to_owned())
+        .font(t::DESC)
+        .color(t::ink_faint())
+        .wrap()
+        .grow(1.0)
+        .min_w(0.0);
+    let mut list = col()
+        .key("sink-cards")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .key("apps-head")
+                .w_full()
+                .px(12.0)
+                .gap(12.0)
+                .items_center()
+                .child(intro)
+                .child(add_app_button()),
+        );
+    if let Some(error) = s.sinks_error() {
+        list = list.child(
+            el().key("sinks-error")
+                .px(12.0)
+                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+        );
+    }
+    if s.draft.sinks.is_empty() {
+        list = list.child(no_apps_card());
+    }
+    for instance in &s.draft.sinks {
+        list = list.child(sink_card(s, instance));
+    }
+    pane_col("pane-apps", vec![list])
 }
 
-fn sink_card(s: &State, sink: &EnabledSink) -> El {
-    let id = sink.id.as_str();
+/// Shown instead of the app list while no notes app is configured.
+fn no_apps_card() -> El {
+    card(vec![col()
+        .key("no-apps")
+        .w_full()
+        .px(12.0)
+        .py(12.0)
+        .gap(2.0)
+        .child(text("No notes apps yet".to_owned()).font(t::ROW).color(t::ink()))
+        .child(
+            text("Add one below to choose where pushnote files your notes.".to_owned())
+                .font(t::DESC)
+                .color(t::ink_muted())
+                .wrap(),
+        )])
+}
+
+/// The button that opens the type chooser.
+fn add_app_button() -> El {
+    el().key("add-app")
+        .role("button")
+        .label("Add notes app")
+        .h(34.0)
+        .px(14.0)
+        .radius(10.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .border(1.0, t::ghost_edge())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover_fill(t::ghost_fill_hover())
+        .hover_border(t::ghost_edge_hover())
+        .press_fill(t::ghost_fill_press())
+        .press_scale(0.97)
+        .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
+        .focus_ring_radius(12.0)
+        .on_press(|s: &mut State, _tx: &mut Tx| s.open_add())
+        .child(text("+  Add notes app").font(t::ADD_BUTTON).color(t::ink_soft()))
+}
+
+/// Accessor for a notes-app field's text edit (text and number fields).
+fn sink_field_lens(
+    id: String,
+    key: String,
+) -> impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static {
+    edit_access_opt(move |s: &mut State| {
+        s.draft
+            .field_control_mut(&id, &key)
+            .and_then(FieldControl::edit_mut)
+    })
+}
+
+/// Accessor for a notes-app's name.
+fn sink_label_lens(id: String) -> impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static {
+    edit_access_opt(move |s: &mut State| s.draft.instance_mut(&id).map(|instance| &mut instance.label))
+}
+
+/// Path- and code-like fields read better in the mono face.
+fn mono_key(key: &str) -> bool {
+    ["url", "dir", "file", "path", "command", "headers", "notebooks", "token", "host"]
+        .iter()
+        .any(|needle| key.contains(needle))
+}
+
+fn sink_card(s: &State, instance: &SinkInstance) -> El {
+    let id = instance.id.as_str();
     let is_default = s.draft.sink == id;
-    let enabled = sink.enabled;
+    let enabled = instance.enabled;
     let dimmed = !enabled;
 
+    // Header: name, Default badge, Make default, enable switch, Remove.
+    let name_error = s.sink_label_error(id);
+    let name = text_field_opt(
+        format!("name-{id}"),
+        "App name",
+        &instance.label,
+        sink_label_lens(instance.id.clone()),
+        FieldOpts::new(NAME_FIELD_W)
+            .placeholder("Name")
+            .error(name_error.is_some()),
+    );
     let mut heading = row()
-        .items_center()
+        .key("sink-row")
+        .w_full()
+        .px(12.0)
+        .pt(10.0)
         .gap(8.0)
-        .child(text(sink.label.clone()).font(t::SINK_TITLE).color(t::ink()));
+        .items_center()
+        .child(name);
     if is_default {
         heading = heading.child(badge("Default"));
     }
-    let mut left = col().grow(1.0).min_w(0.0).gap(2.0).child(heading);
-    if is_default {
-        left = left.child(
-            text("The default app — kept on.".to_owned())
-                .font(t::DESC)
-                .color(t::ink_muted()),
-        );
+    heading = heading.child(spacer());
+    if !is_default {
+        let target = instance.id.clone();
+        heading = heading.child(ghost_small_button(
+            format!("make-default-{id}"),
+            "Make default",
+            move |s, _tx| s.choose_default(&target),
+        ));
     }
-    let toggle_sink = sink.id.clone();
+    let toggle_id = instance.id.clone();
     let toggle_label = if is_default {
-        format!("{} is the default app and always enabled", sink.label)
+        format!("{} is the default app and always enabled", instance.label.text)
     } else {
-        format!("Enable {}", sink.label)
+        format!("Enable {}", instance.label.text)
     };
     let toggle = switch(
         format!("toggle-sink-{id}"),
@@ -191,154 +259,253 @@ fn sink_card(s: &State, sink: &EnabledSink) -> El {
         enabled,
         is_default,
         move |s, _tx| {
-            let next = !s.draft.is_enabled(&toggle_sink);
-            s.set_sink_enabled(&toggle_sink, next);
+            let next = !s.draft.sink_enabled(&toggle_id);
+            s.set_sink_enabled(&toggle_id, next);
         },
     );
-    let header = row()
+    heading = heading.child(toggle);
+    let remove_id = instance.id.clone();
+    heading = heading.child(ghost_small_button(
+        format!("remove-{id}"),
+        "Remove",
+        move |s, _tx| s.remove_sink(&remove_id),
+    ));
+
+    // Type line: the kind of app, then what it does (or why it can't be edited).
+    let mut type_line = row()
+        .key("type-line")
+        .w_full()
+        .px(12.0)
+        .pt(3.0)
+        .gap(7.0)
+        .items_start()
+        .child(
+            text(instance.type_label.to_uppercase())
+                .font(t::TYPE_TAG)
+                .color(t::ink_muted())
+                .pt(2.0),
+        );
+    if instance.missing_type {
+        type_line = type_line.child(
+            text("This app type isn't available right now, so its settings can't be edited here.".to_owned())
+                .font(t::DESC)
+                .color(t::error())
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    } else if !instance.type_description.is_empty() {
+        type_line = type_line.child(
+            text(instance.type_description.clone())
+                .font(t::DESC)
+                .color(t::ink_faint())
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        );
+    }
+
+    let mut header = col()
         .key("sink-header")
         .w_full()
-        .min_h(54.0)
-        .px(12.0)
-        .py(9.0)
-        .items_center()
-        .gap(18.0)
-        .child(left)
-        .child(toggle);
+        .gap(4.0)
+        .pb(8.0)
+        .child(heading)
+        .child(type_line);
+    if let Some(error) = name_error {
+        header = header.child(
+            el().px(12.0)
+                .pt(2.0)
+                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+        );
+    }
 
     let mut rows: Vec<El> = vec![header];
-    match id {
-        "markdown" => rows.push(field_row(
-            s,
-            "row-markdown-dir",
-            "Daily notes folder",
-            Some("Notes are appended to a YYYY-MM-DD.md file in this folder."),
-            Some(Field::MarkdownDir),
-            FieldOpts::new(260.0).mono().placeholder("~/notes/daily"),
-            dimmed,
-            &s.draft.markdown_dir,
-            edit_access(|s: &mut State| &mut s.draft.markdown_dir),
-        )),
-        "notecraft" => {
-            rows.push(field_row(
-                s,
-                "row-notecraft-notebook",
-                "Notebook",
-                None,
-                Some(Field::NotecraftNotebook),
-                FieldOpts::new(220.0).placeholder("Pushnote"),
-                dimmed,
-                &s.draft.notecraft_notebook,
-                edit_access(|s: &mut State| &mut s.draft.notecraft_notebook),
-            ));
-            rows.push(field_row(
-                s,
-                "row-notecraft-section",
-                "Section",
-                None,
-                Some(Field::NotecraftSection),
-                FieldOpts::new(220.0).placeholder("Daily"),
-                dimmed,
-                &s.draft.notecraft_section,
-                edit_access(|s: &mut State| &mut s.draft.notecraft_section),
-            ));
-            rows.push(field_row(
-                s,
-                "row-notecraft-notebooks",
-                "Notebooks folder",
-                Some("Optional folder of local notebooks, when they aren't in the app's usual place."),
-                None,
-                FieldOpts::new(260.0).mono().placeholder("Uses the app's own"),
-                dimmed,
-                &s.draft.notecraft_notebooks,
-                edit_access(|s: &mut State| &mut s.draft.notecraft_notebooks),
-            ));
-            let formats: Vec<Choice> = PAGE_FORMATS
-                .iter()
-                .map(|(value, label)| Choice::new(*value, *label))
-                .collect();
-            let format_picker = pills(
-                "page-format",
-                formats,
-                &s.draft.notecraft_page_format,
-                dimmed,
-                |s, id| {
-                    s.draft.notecraft_page_format = id.to_owned();
-                    s.edited();
-                },
-            );
-            rows.push(dim(
-                row_two(
-                    "row-notecraft-page-format",
-                    "Page format",
-                    Some("Format for the daily page Notecraft creates."),
-                    None,
-                    format_picker,
-                ),
-                dimmed,
-            ));
-        }
-        "anchor" => {
-            rows.push(field_row(
-                s,
-                "row-anchor-base-url",
-                "Server URL",
-                Some("Address of your Anchor server."),
-                Some(Field::AnchorBaseUrl),
-                FieldOpts::new(260.0)
-                    .mono()
-                    .placeholder("http://localhost:3240"),
-                dimmed,
-                &s.draft.anchor_base_url,
-                edit_access(|s: &mut State| &mut s.draft.anchor_base_url),
-            ));
-            rows.push(field_row(
-                s,
-                "row-anchor-token-file",
-                "Token file",
-                Some("File holding your Anchor API token."),
-                Some(Field::AnchorTokenFile),
-                FieldOpts::new(260.0)
-                    .mono()
-                    .placeholder("~/.config/pushnote/anchor.token"),
-                dimmed,
-                &s.draft.anchor_token_file,
-                edit_access(|s: &mut State| &mut s.draft.anchor_token_file),
-            ));
-            rows.push(field_row(
-                s,
-                "row-anchor-tag",
-                "Tag",
-                Some("Added to each note (optional)."),
-                None,
-                FieldOpts::new(140.0).placeholder("voice"),
-                dimmed,
-                &s.draft.anchor_tag,
-                edit_access(|s: &mut State| &mut s.draft.anchor_tag),
-            ));
-            rows.push(number_row(
-                s,
-                "row-anchor-timeout",
-                "Request timeout",
-                None,
-                Field::AnchorTimeout,
-                92.0,
-                Some("s"),
-                dimmed,
-                &s.draft.anchor_timeout_s,
-                edit_access(|s: &mut State| &mut s.draft.anchor_timeout_s),
-            ));
-        }
-        _ => rows.push(
-            row().key("sink-blank").w_full().px(12.0).py(10.0).child(
-                text("This app has no extra settings here.".to_owned())
+    for field in &instance.fields {
+        rows.push(sink_field_row(s, instance, field, dimmed));
+    }
+    if instance.fields.is_empty() && !instance.missing_type {
+        rows.push(
+            row().key("no-fields").w_full().px(12.0).py(10.0).child(
+                text("This app has no settings to fill in.".to_owned())
                     .font(t::DESC)
                     .color(t::ink_muted()),
             ),
-        ),
+        );
     }
 
     col().key(format!("sink-{id}")).w_full().child(card(rows))
+}
+
+/// One schema-driven field of a notes app: text, number, bool or choice.
+fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed: bool) -> El {
+    let inst_id = instance.id.clone();
+    let key = field.spec.key.clone();
+    let row_key = format!("field-{}-{}", instance.id, key);
+    let title = field.spec.label.clone();
+    let hint = field.spec.hint.clone();
+    let error = s.sink_field_error(&inst_id, &key);
+
+    match &field.control {
+        FieldControl::Text(edit) => {
+            let mut opts = FieldOpts::new(TEXT_FIELD_W).disabled(dimmed).error(error.is_some());
+            if mono_key(&key) {
+                opts = opts.mono();
+            }
+            let input = text_field_opt(
+                &row_key,
+                title.clone(),
+                edit,
+                sink_field_lens(inst_id.clone(), key.clone()),
+                opts,
+            );
+            dim(row_two(&row_key, title, hint.as_deref(), error, input), dimmed)
+        }
+        FieldControl::Number(edit) => {
+            let input = text_field_opt(
+                &row_key,
+                title.clone(),
+                edit,
+                sink_field_lens(inst_id.clone(), key.clone()),
+                FieldOpts::new(NUMBER_FIELD_W)
+                    .mono()
+                    .disabled(dimmed)
+                    .error(error.is_some()),
+            );
+            dim(row_two(&row_key, title, hint.as_deref(), error, input), dimmed)
+        }
+        FieldControl::Bool(on) => {
+            let toggle_id = inst_id.clone();
+            let toggle_key = key.clone();
+            let toggle_label = format!("{}: {}", instance.label.text, title);
+            let toggle = switch(
+                format!("toggle-{}-{}", instance.id, key),
+                toggle_label,
+                *on,
+                dimmed,
+                move |s, _tx| {
+                    if let Some(FieldControl::Bool(value)) = s.draft.field_control_mut(&toggle_id, &toggle_key) {
+                        *value = !*value;
+                    }
+                    s.edited();
+                },
+            );
+            dim(row_two(&row_key, title, hint.as_deref(), error, toggle), dimmed)
+        }
+        FieldControl::Choice(selected) => {
+            let options: &[FieldOption] = match &field.spec.kind {
+                FieldKind::Choice(options) => options,
+                _ => &[],
+            };
+            let choices: Vec<Choice> = options
+                .iter()
+                .map(|option| Choice::new(option.value.clone(), option.label.clone()))
+                .collect();
+            let picker_id = inst_id.clone();
+            let picker_key = key.clone();
+            let picker = pills(
+                format!("choice-{}-{}", instance.id, key),
+                choices,
+                selected,
+                dimmed,
+                move |s, value: &str| {
+                    if let Some(FieldControl::Choice(current)) = s.draft.field_control_mut(&picker_id, &picker_key) {
+                        *current = value.to_owned();
+                    }
+                    s.edited();
+                },
+            );
+            dim(row_two(&row_key, title, hint.as_deref(), error, picker), dimmed)
+        }
+    }
+}
+
+/// The "Add notes app" chooser: a card over the window listing every type the daemon offers.
+/// Picking one adds it to the draft; the scrim or Esc closes it.
+pub fn chooser_layer(s: &State) -> El {
+    let mut options = col()
+        .key("chooser-list")
+        .w_full()
+        .gap(2.0)
+        .max_h(380.0)
+        .scroll(ScrollSpec::default());
+    for sink_type in &s.meta.sink_types {
+        let type_id = sink_type.id.clone();
+        let mut option = col()
+            .key(format!("type-{}", sink_type.id))
+            .role("button")
+            .label(format!("Add {}", sink_type.label))
+            .w_full()
+            .px(12.0)
+            .py(9.0)
+            .radius(10.0)
+            .gap(2.0)
+            .cursor(Cursor::Pointer)
+            .hover_fill(t::wash_hover())
+            .press_fill(t::wash_press())
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, 1.0, t::amber().alpha(0.5))
+            .focus_ring_radius(12.0)
+            .on_press(move |s: &mut State, _tx: &mut Tx| s.add_sink(&type_id))
+            .child(text(sink_type.label.clone()).font(t::CHOOSER_TITLE).color(t::ink()));
+        if !sink_type.description.is_empty() {
+            option = option.child(
+                text(sink_type.description.clone())
+                    .font(t::DESC)
+                    .color(t::ink_muted())
+                    .wrap(),
+            );
+        }
+        options = options.child(option);
+    }
+
+    let mut card_col = col()
+        .key("chooser-card")
+        .role("dialog")
+        .label("Add notes app")
+        .w(500.0)
+        .gap(4.0)
+        .px(16.0)
+        .py(16.0)
+        .radius(16.0)
+        .fill(t::card())
+        .border(1.0, t::card_edge())
+        .shadow(14.0, 32.0, t::shadow())
+        .shadow(2.0, 6.0, t::contact())
+        // Claim presses on the card itself so only the scrim around it closes the chooser.
+        .on_press(|_s: &mut State, _tx: &mut Tx| {})
+        .child(text("Add notes app".to_owned()).font(t::WINDOW_TITLE).color(t::ink()))
+        .child(
+            text("Pick the kind of app to add. You can change its settings, name and default afterwards.".to_owned())
+                .font(t::DESC)
+                .color(t::ink_muted())
+                .wrap(),
+        )
+        .child(el().h(8.0))
+        .child(options)
+        .child(el().h(8.0))
+        .child(
+            row().key("chooser-actions").w_full().items_center().child(spacer()).child(ghost_small_button(
+                "chooser-cancel",
+                "Cancel",
+                |s: &mut State, _tx: &mut Tx| s.close_add(),
+            )),
+        );
+    if s.meta.sink_types.is_empty() {
+        card_col = card_col.child(
+            text("The daemon reports no app types.".to_owned())
+                .font(t::DESC)
+                .color(t::error()),
+        );
+    }
+
+    el().key("chooser-scrim")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .fill(Color::BLACK.alpha(0.50))
+        .center()
+        .on_press(|s: &mut State, _tx: &mut Tx| s.close_add())
+        .child(card_col)
 }
 
 // ---------------------------------------------------------------- Audio

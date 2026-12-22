@@ -2,7 +2,7 @@
 //! said, the metadata that describes its config, and how that turns into tray menu entries.
 
 use rune::{TrayIcon, TrayItem};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::ipc;
 
@@ -128,12 +128,136 @@ pub struct NamedId {
     pub label: String,
 }
 
+/// One option of a `choice` field: the value saved to the config, and the pill's text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldOption {
+    pub value: String,
+    pub label: String,
+}
+
+/// What a notes-app field holds, from `meta.sink_types[].fields[].type`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    Number,
+    Bool,
+    Choice(Vec<FieldOption>),
+}
+
+/// One field of a notes-app type: the daemon's schema for an instance setting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldSpec {
+    pub key: String,
+    pub label: String,
+    pub kind: FieldKind,
+    /// The value a new instance starts with (string, number or bool, matching `kind`).
+    pub default: Value,
+    pub required: bool,
+    pub hint: Option<String>,
+}
+
+/// A notes-app type the daemon offers (built-in or plugin), with the fields an instance has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SinkType {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub fields: Vec<FieldSpec>,
+}
+
+/// The built-in types, used when the daemon's metadata doesn't list any (older daemons).
+pub fn builtin_sink_types() -> Vec<SinkType> {
+    let text =
+        |key: &str, label: &str, default: &str, required: bool, hint: Option<&str>| FieldSpec {
+            key: key.into(),
+            label: label.into(),
+            kind: FieldKind::Text,
+            default: json!(default),
+            required,
+            hint: hint.map(str::to_owned),
+        };
+    let number = |key: &str, label: &str, default: f64| FieldSpec {
+        key: key.into(),
+        label: label.into(),
+        kind: FieldKind::Number,
+        default: json!(default),
+        required: false,
+        hint: None,
+    };
+    let choice = |key: &str, label: &str, default: &str, options: &[(&str, &str)]| FieldSpec {
+        key: key.into(),
+        label: label.into(),
+        kind: FieldKind::Choice(
+            options
+                .iter()
+                .map(|(value, text)| FieldOption {
+                    value: (*value).into(),
+                    label: (*text).into(),
+                })
+                .collect(),
+        ),
+        default: json!(default),
+        required: false,
+        hint: None,
+    };
+    vec![
+        SinkType {
+            id: "markdown".into(),
+            label: "Markdown / Obsidian folder".into(),
+            description: "Daily Markdown files in a folder — point it at an Obsidian vault/daily-notes folder or any folder.".into(),
+            fields: vec![text("dir", "Folder", "~/notes/daily", true, Some("Point at an Obsidian daily-notes folder or any folder."))],
+        },
+        SinkType {
+            id: "notecraft".into(),
+            label: "Notecraft".into(),
+            description: "A NoteCraft notebook with a Daily section and one page per day.".into(),
+            fields: vec![
+                text("notebook", "Notebook", "Pushnote", true, None),
+                text("section", "Section", "Daily", true, None),
+                text("notebooks", "Notebooks folder (optional)", "", false, Some("Empty = NoteCraft's default notebooks folder")),
+                choice("page_format", "Page format", "cmgfm", &[("cmgfm", "Markdown (cmgfm)"), ("html", "HTML"), ("", "Notebook default")]),
+            ],
+        },
+        SinkType {
+            id: "anchor".into(),
+            label: "Anchor".into(),
+            description: "A self-hosted Anchor server: one rolling daily note tagged voice.".into(),
+            fields: vec![
+                text("base_url", "Server URL", "http://localhost:3240", true, None),
+                text("token_file", "Token file", "~/.config/pushnote/anchor.token", true, None),
+                text("tag", "Tag", "voice", true, None),
+                number("timeout_s", "Timeout (s)", 10.0),
+            ],
+        },
+        SinkType {
+            id: "command".into(),
+            label: "Command".into(),
+            description: "Run your own program with the note JSON on stdin.".into(),
+            fields: vec![
+                text("command", "Command", "", true, Some("Executable and arguments, e.g. ~/bin/add-to-my-notes")),
+                number("timeout_s", "Timeout (s)", 15.0),
+            ],
+        },
+        SinkType {
+            id: "webhook".into(),
+            label: "Webhook".into(),
+            description: "POST the note JSON to a URL (Google Apps Script, n8n, your own server).".into(),
+            fields: vec![
+                text("url", "URL", "", true, None),
+                text("headers", "Headers (JSON, optional)", "", false, Some("{\"Authorization\":\"Bearer ...\"}")),
+                number("timeout_s", "Timeout (s)", 10.0),
+            ],
+        },
+    ]
+}
+
 /// What the daemon says about itself and the choices it offers for the config.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {
     pub version: String,
     pub config_path: String,
-    pub sinks: Vec<NamedId>,
+    /// The notes-app types this daemon can file notes in; never empty (built-ins as fallback).
+    pub sink_types: Vec<SinkType>,
     pub audio_sources: Vec<NamedId>,
     pub stt_models: Vec<String>,
     pub stt_devices: Vec<String>,
@@ -155,15 +279,11 @@ impl Meta {
                             if id.is_empty() {
                                 return None;
                             }
-                            let label = item
-                                .get("label")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|label| !label.is_empty())
-                                .unwrap_or(id);
+                            let label =
+                                non_empty(item.get("label")).unwrap_or_else(|| id.to_owned());
                             Some(NamedId {
                                 id: id.to_owned(),
-                                label: label.to_owned(),
+                                label,
                             })
                         })
                         .collect::<Vec<_>>()
@@ -184,10 +304,14 @@ impl Meta {
                 })
                 .unwrap_or_default()
         };
+        let mut sink_types = parse_sink_types(value);
+        if sink_types.is_empty() {
+            sink_types = builtin_sink_types();
+        }
         Self {
             version: text(value, "version"),
             config_path: text(value, "config_path"),
-            sinks: named("sinks"),
+            sink_types,
             audio_sources: named("audio_sources"),
             stt_models: strings("stt_models"),
             stt_devices: strings("stt_devices"),
@@ -195,6 +319,131 @@ impl Meta {
             preview_modes: strings("preview_modes"),
         }
     }
+}
+
+fn non_empty(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_sink_types(value: &Value) -> Vec<SinkType> {
+    let Some(items) = value.get("sink_types").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items.iter().filter_map(parse_sink_type).collect()
+}
+
+fn parse_sink_type(item: &Value) -> Option<SinkType> {
+    let id = item.get("id").and_then(Value::as_str)?.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let label = non_empty(item.get("label")).unwrap_or_else(|| id.to_owned());
+    let description = item
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let fields = item
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|raw| raw.iter().filter_map(parse_field_spec).collect())
+        .unwrap_or_default();
+    Some(SinkType {
+        id: id.to_owned(),
+        label,
+        description,
+        fields,
+    })
+}
+
+fn parse_field_spec(raw: &Value) -> Option<FieldSpec> {
+    let key = raw.get("key").and_then(Value::as_str)?.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let label = non_empty(raw.get("label")).unwrap_or_else(|| key.to_owned());
+    let required = raw
+        .get("required")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let hint = non_empty(raw.get("hint"));
+    let raw_default = raw.get("default").cloned().unwrap_or(Value::Null);
+    let (kind, default) = match raw.get("type").and_then(Value::as_str).unwrap_or("text") {
+        "number" => {
+            // Keep the schema's own number: `10` stays 10, `1.5` stays 1.5.
+            let default = match &raw_default {
+                Value::Number(number) => Value::Number(number.clone()),
+                Value::String(text) => text
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite())
+                    .map(|n| json!(n))
+                    .unwrap_or(json!(0)),
+                _ => json!(0),
+            };
+            (FieldKind::Number, default)
+        }
+        "bool" => (
+            FieldKind::Bool,
+            json!(raw_default.as_bool().unwrap_or(false)),
+        ),
+        "choice" => {
+            let options: Vec<FieldOption> = raw
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|option| {
+                            let value = match option.get("value") {
+                                Some(Value::String(value)) => value.clone(),
+                                Some(Value::Null) | None => String::new(),
+                                Some(other) => other.to_string(),
+                            };
+                            let label =
+                                non_empty(option.get("label")).unwrap_or_else(|| value.clone());
+                            Some(FieldOption { value, label })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let requested = match &raw_default {
+                Value::String(value) => value.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            // A default outside the options would be rejected on save; start on the first option.
+            let default =
+                if options.is_empty() || options.iter().any(|option| option.value == requested) {
+                    requested
+                } else {
+                    options[0].value.clone()
+                };
+            (FieldKind::Choice(options), json!(default))
+        }
+        _ => {
+            let default = match &raw_default {
+                Value::String(value) => value.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            (FieldKind::Text, json!(default))
+        }
+    };
+    Some(FieldSpec {
+        key: key.to_owned(),
+        label,
+        kind,
+        default,
+        required,
+        hint,
+    })
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -235,86 +484,63 @@ pub fn tray_tooltip(status: &DaemonStatus) -> String {
     }
 }
 
-// ---------------------------------------------------------------- tray icon
+// ---------------------------------------------------------------- brand icons
 
-/// Freedesktop icon names: KDE draws the theme's symbolic icon in the panel's own colour, so
-/// the tray stays legible on light and dark panels alike. The pixel glyph below is the fallback
-/// for hosts that don't know the name (and what macOS's template image uses).
-pub const ICON_IDLE: &str = "audio-input-microphone-symbolic";
-pub const ICON_RECORDING: &str = "media-record-symbolic";
+/// Freedesktop icon names for the pushnote mark: when the icons from `packaging/icons` are
+/// installed, KDE draws these symbolic glyphs in the panel's own colour. Without them the host
+/// falls back to the pixmaps embedded below.
+pub const ICON_IDLE: &str = "pushnote-symbolic";
+pub const ICON_RECORDING: &str = "pushnote-recording-symbolic";
 
-/// A 22 px microphone with a 44 px (2x) companion, as a monochrome template image.
-pub fn tray_icon() -> TrayIcon {
-    TrayIcon::rgba(22, 22, mic_pixels(22))
-        .with_rgba(44, 44, mic_pixels(44))
-        .point_size(22.0, 22.0)
-        .template(true)
-}
+const TRAY_IDLE_22: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/packaging/icons/tray/pushnote-tray-idle-22.png"
+));
+const TRAY_IDLE_44: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/packaging/icons/tray/pushnote-tray-idle-44.png"
+));
+const TRAY_RECORDING_22: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/packaging/icons/tray/pushnote-tray-recording-22.png"
+));
+const TRAY_RECORDING_44: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/packaging/icons/tray/pushnote-tray-recording-44.png"
+));
 
-/// A microphone glyph drawn in a 22-unit design box: capsule grille, cradle arc, stem. Straight
-/// (not premultiplied) RGBA, white, 4×4 supersampled so the small sizes stay crisp.
-pub fn mic_pixels(size: u32) -> Vec<u8> {
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let unit = size as f32 / 22.0;
-    for y in 0..size {
-        for x in 0..size {
-            let mut hits = 0u32;
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let px = (x as f32 + (sx as f32 + 0.5) / 4.0) / unit;
-                    let py = (y as f32 + (sy as f32 + 0.5) / 4.0) / unit;
-                    if mic_inside(px, py) {
-                        hits += 1;
-                    }
-                }
-            }
-            let alpha = ((hits as f32 / 16.0) * 255.0).round() as u8;
-            let at = ((y * size + x) * 4) as usize;
-            pixels[at..at + 4].copy_from_slice(&[255, 255, 255, alpha]);
-        }
-    }
-    pixels
-}
+/// The full-colour app icon (256 px PNG), for the app's windows and the desktop entry.
+pub const APP_ICON_PNG: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/packaging/icons/hicolor/png/256x256/apps/pushnote.png"
+));
 
-fn mic_inside(x: f32, y: f32) -> bool {
-    // Capsule grille: x 6.9..15.1, y 2.1..10.9.
-    if sd_round_rect(x, y, 11.0, 6.5, 4.1, 4.4, 4.1) <= 0.0 {
-        return true;
-    }
-    // Cradle: lower half of a ring around (11, 10.1), radius 6.9, 1.9 wide with round ends.
-    let (cx, cy, r) = (11.0f32, 10.1f32, 6.9f32);
-    let (dx, dy) = (x - cx, y - cy);
-    let arc_dist = if dy >= 0.0 {
-        ((dx * dx + dy * dy).sqrt() - r).abs()
+/// The tray mark: the note tile with amber voice bars, or with one lit dot while recording.
+/// Both sizes ride in the icon's pixmap list so the panel picks the one that matches its scale.
+pub fn tray_icon(recording: bool) -> TrayIcon {
+    let (small, large) = if recording {
+        (TRAY_RECORDING_22, TRAY_RECORDING_44)
     } else {
-        let left = ((x - (cx - r)).powi(2) + (y - cy).powi(2)).sqrt();
-        let right = ((x - (cx + r)).powi(2) + (y - cy).powi(2)).sqrt();
-        left.min(right)
+        (TRAY_IDLE_22, TRAY_IDLE_44)
     };
-    if arc_dist <= 0.95 {
-        return true;
+    match (TrayIcon::from_png(small), TrayIcon::from_png(large)) {
+        (Ok(small), Ok(large)) => large.with_representation(small),
+        (Ok(icon), Err(_)) | (Err(_), Ok(icon)) => icon,
+        (Err(_), Err(_)) => TrayIcon::rgba(1, 1, vec![0, 0, 0, 0]),
     }
-    // Stem.
-    sd_segment(x, y, 11.0, 16.9, 11.0, 19.5) <= 0.95
-}
-
-fn sd_round_rect(px: f32, py: f32, cx: f32, cy: f32, half_w: f32, half_h: f32, r: f32) -> f32 {
-    let qx = (px - cx).abs() - (half_w - r);
-    let qy = (py - cy).abs() - (half_h - r);
-    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-    outside + qx.max(qy).min(0.0) - r
-}
-
-fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (abx, aby) = (bx - ax, by - ay);
-    let t = (((px - ax) * abx + (py - ay) * aby) / (abx * abx + aby * aby)).clamp(0.0, 1.0);
-    ((px - (ax + t * abx)).powi(2) + (py - (ay + t * aby)).powi(2)).sqrt()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn find_type<'a>(meta: &'a Meta, id: &str) -> &'a SinkType {
+        meta.sink_types
+            .iter()
+            .find(|sink_type| sink_type.id == id)
+            .expect("type in metadata")
+    }
 
     #[test]
     fn status_texts_cover_every_state_and_an_absent_outbox() {
@@ -392,49 +618,112 @@ mod tests {
     }
 
     #[test]
-    fn meta_parses_choices_and_falls_back_to_ids() {
+    fn meta_parses_sink_types_with_every_field_kind() {
         let meta = Meta::from_value(&json!({
             "version": "0.1.0",
             "config_path": "/home/me/.config/pushnote/config.toml",
-            "sinks": [{"id": "notecraft", "label": "Notecraft"}, {"id": "anchor"}, {"id": "", "label": "skip"}],
-            "available_sinks": ["anchor", "notecraft"],
             "audio_sources": [{"id": "alsa_input.usb-x", "label": "USB Mic Mono"}],
             "stt_models": ["large-v3-turbo", "small"],
             "stt_devices": ["cuda", "cpu"],
             "stt_compute_types": ["float16", "int8"],
-            "preview_modes": ["overlay", "auto", "kdialog", "none"]
+            "preview_modes": ["overlay", "auto", "kdialog", "none"],
+            "sink_types": [
+                {"id": "notecraft", "label": "Notecraft", "description": "A notebook.", "fields": [
+                    {"key": "notebook", "label": "Notebook", "type": "text", "default": "Pushnote", "required": true},
+                    {"key": "page_format", "label": "Page format", "type": "choice", "default": "cmgfm", "required": false,
+                     "options": [{"value": "cmgfm", "label": "Markdown (cmgfm)"}, {"value": "", "label": "Notebook default"}]}
+                ]},
+                {"id": "myapp", "description": "Plugin type.", "fields": [
+                    {"key": "title", "type": "text", "default": "hello", "required": true, "hint": "Shown as the title."},
+                    {"key": "count", "type": "number", "default": 3},
+                    {"key": "loud", "type": "bool", "default": true},
+                    {"key": "weird", "type": "mystery", "default": 7},
+                    {"key": "", "type": "text"}
+                ]},
+                {"id": "", "label": "skip me"}
+            ]
         }));
-        assert_eq!(meta.version, "0.1.0");
-        assert_eq!(meta.sinks.len(), 2);
         assert_eq!(
-            meta.sinks[1],
-            NamedId {
-                id: "anchor".into(),
-                label: "anchor".into()
-            }
+            meta.sink_types.len(),
+            2,
+            "entries without an id are skipped"
         );
+        let notecraft = find_type(&meta, "notecraft");
+        assert_eq!(notecraft.label, "Notecraft");
+        assert_eq!(notecraft.description, "A notebook.");
+        assert_eq!(notecraft.fields[0].kind, FieldKind::Text);
+        assert_eq!(notecraft.fields[0].default, json!("Pushnote"));
+        assert!(notecraft.fields[0].required);
+        assert_eq!(notecraft.fields[0].hint, None);
+        assert_eq!(
+            notecraft.fields[1].kind,
+            FieldKind::Choice(vec![
+                FieldOption {
+                    value: "cmgfm".into(),
+                    label: "Markdown (cmgfm)".into()
+                },
+                FieldOption {
+                    value: "".into(),
+                    label: "Notebook default".into()
+                },
+            ])
+        );
+        let myapp = find_type(&meta, "myapp");
+        assert_eq!(myapp.label, "myapp", "a missing label falls back to the id");
+        assert_eq!(myapp.fields.len(), 4, "the keyless field is skipped");
+        assert_eq!(myapp.fields[0].label, "title");
+        assert_eq!(myapp.fields[0].hint.as_deref(), Some("Shown as the title."));
+        assert_eq!(myapp.fields[1].kind, FieldKind::Number);
+        assert_eq!(myapp.fields[1].default, json!(3));
+        assert_eq!(myapp.fields[2].kind, FieldKind::Bool);
+        assert_eq!(myapp.fields[2].default, json!(true));
+        assert_eq!(
+            myapp.fields[3].kind,
+            FieldKind::Text,
+            "an unknown type is edited as text"
+        );
+        assert_eq!(myapp.fields[3].default, json!("7"));
         assert_eq!(meta.audio_sources[0].label, "USB Mic Mono");
         assert_eq!(meta.stt_devices, ["cuda", "cpu"]);
-        assert_eq!(meta.preview_modes.len(), 4);
-        assert_eq!(Meta::from_value(&json!({})), Meta::default());
     }
 
     #[test]
-    fn mic_icon_has_ink_centred_and_clear_edges() {
-        let pixels = mic_pixels(22);
-        assert_eq!(pixels.len(), 22 * 22 * 4);
-        let alpha_at = |x: u32, y: u32| pixels[((y * 22 + x) * 4 + 3) as usize];
-        assert_eq!(alpha_at(0, 0), 0, "corners stay clear");
-        assert_eq!(alpha_at(21, 21), 0);
-        assert!(alpha_at(11, 6) > 200, "the grille is solid");
-        assert!(alpha_at(4, 10) > 200, "the cradle reaches the left side");
-        assert!(alpha_at(11, 18) > 200, "the stem is solid");
-        assert_eq!(alpha_at(11, 1), 0, "clear above the grille");
+    fn meta_without_sink_types_falls_back_to_the_five_builtins() {
+        let meta = Meta::from_value(&json!({}));
+        let ids: Vec<&str> = meta.sink_types.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
-            alpha_at(11, 13),
-            0,
-            "the gap between grille and cradle stays open"
+            ids,
+            ["markdown", "notecraft", "anchor", "command", "webhook"]
         );
-        assert_eq!(alpha_at(11, 21), 0, "clear below the stem");
+        let webhook = find_type(&meta, "webhook");
+        assert_eq!(webhook.fields[0].key, "url");
+        assert!(webhook.fields[0].required);
+        assert_eq!(webhook.fields[2].kind, FieldKind::Number);
+    }
+
+    #[test]
+    fn embedded_tray_and_app_icons_decode() {
+        for recording in [false, true] {
+            let icon = tray_icon(recording);
+            assert!(
+                icon.bitmap_count() >= 2,
+                "22 and 44 px bitmaps ride in the icon"
+            );
+        }
+        // PNG header: 8-byte signature, then the IHDR chunk with width and height (big endian).
+        assert_eq!(&APP_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes([
+            APP_ICON_PNG[16],
+            APP_ICON_PNG[17],
+            APP_ICON_PNG[18],
+            APP_ICON_PNG[19],
+        ]);
+        let height = u32::from_be_bytes([
+            APP_ICON_PNG[20],
+            APP_ICON_PNG[21],
+            APP_ICON_PNG[22],
+            APP_ICON_PNG[23],
+        ]);
+        assert_eq!((width, height), (256, 256));
     }
 }

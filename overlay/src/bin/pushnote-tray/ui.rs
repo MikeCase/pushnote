@@ -14,7 +14,7 @@ use crate::widgets::{ghost_button, primary_button, tally};
 use crate::State;
 
 pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
-    col()
+    let mut window = col()
         .key("window")
         .w_full()
         .h_full()
@@ -24,14 +24,22 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
         .child(rule("header-rule"))
         .child(body(s))
         .child(rule("footer-rule"))
-        .child(footer(s))
+        .child(footer(s));
+    if s.add_open {
+        window = window.child(panes::chooser_layer(s));
+    }
+    window
 }
 
-/// Esc closes the window (not the app); Ctrl+S saves, Ctrl+W closes.
+/// Esc closes the app chooser first, then the window (not the app); Ctrl+S saves, Ctrl+W closes.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev.key {
         Key::Escape => {
-            tx.close_window();
+            if s.add_open {
+                s.close_add();
+            } else {
+                tx.close_window();
+            }
             true
         }
         Key::Command('s') if ev.mods.cmd => {

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Pushnote
+GenericName=Voice notes
+Comment=Push quick voice notes into your daily note
+# Opens the Settings window. If the tray is already running, the second launch hands over to it
+# (one tray per session) and exits; if it isn't, this starts the tray and opens Settings.
+Exec=pushnote-tray --settings
+Icon=pushnote
+Terminal=false
+Categories=Utility;AudioVideo;Office;
+Keywords=notes;voice;dictation;speech;pushnote;
+StartupNotify=false
+SingleMainWindow=true

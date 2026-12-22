@@ -1,16 +1,19 @@
 //! The settings draft: every editable field as form state, the checks that mirror the daemon's
 //! own validation, and the full config object `config.set` expects.
 //!
-//! The loaded config is the base: `build_config` clones it and overwrites only the fields the
-//! form owns, so anything this window doesn't know about (new sections, extra sink blocks, extra
-//! keys) is sent back untouched and with its original JSON types.
+//! Notes apps are dynamic: one [`SinkInstance`] per entry of `config.sinks`, in order, whose
+//! fields come from `meta.sink_types[type].fields`. The audio, speech-to-text, preview and
+//! outbox fields are fixed. The loaded config is the base: `build_config` clones it and
+//! overwrites only the fields the form owns, so anything this window doesn't know about (new
+//! sections, extra keys, unknown keys inside an app) is sent back untouched and with its
+//! original JSON types.
 
 use rune::TextEdit;
 use serde_json::{json, Map, Value};
 
-use crate::model::{Meta, NamedId};
+use crate::model::{FieldKind, FieldOption, FieldSpec, Meta, SinkType};
 
-/// Fields that can carry a validation message (and get the error border).
+/// Fixed (non-notes-app) fields that can carry a validation message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     SpeechThreshold,
@@ -22,46 +25,151 @@ pub enum Field {
     PreviewTimeout,
     OutboxPoll,
     OutboxBackoff,
-    MarkdownDir,
-    NotecraftNotebook,
-    NotecraftSection,
-    NotecraftPageFormat,
-    AnchorBaseUrl,
-    AnchorTokenFile,
-    AnchorTimeout,
 }
 
-/// A sink row in the "Notes apps" pane.
+/// What a validation message belongs to (and what gets the error border).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnabledSink {
-    pub id: String,
-    pub label: String,
-    pub enabled: bool,
+pub enum Problem {
+    Fixed(Field),
+    /// The name of notes app `id` is empty.
+    SinkLabel(String),
+    /// Field `key` of notes app `id` failed validation.
+    SinkField(String, String),
+    /// Something about the notes-apps list as a whole (no apps, default missing or off).
+    Sinks,
 }
 
-pub const PAGE_FORMATS: [(&str, &str); 3] = [
-    ("cmgfm", "CMGFM"),
-    ("html", "HTML"),
-    ("", "Notebook default"),
-];
+/// The editable half of a notes-app field: what kind of control holds it and its value.
+pub enum FieldControl {
+    Text(TextEdit),
+    Number(TextEdit),
+    Bool(bool),
+    /// The selected option's value (may be "").
+    Choice(String),
+}
+
+impl FieldControl {
+    pub fn edit_mut(&mut self) -> Option<&mut TextEdit> {
+        match self {
+            FieldControl::Text(edit) | FieldControl::Number(edit) => Some(edit),
+            _ => None,
+        }
+    }
+}
+
+/// One field of a notes-app instance: its schema and its current value.
+pub struct SinkField {
+    pub spec: FieldSpec,
+    pub control: FieldControl,
+}
+
+/// One configured notes app: an instance of a `meta.sink_types` type.
+pub struct SinkInstance {
+    pub id: String,
+    /// The type id from `meta.sink_types`.
+    pub kind: String,
+    pub type_label: String,
+    pub type_description: String,
+    /// True when the daemon's schema has this type; otherwise its fields can't be shown.
+    pub missing_type: bool,
+    pub label: TextEdit,
+    pub enabled: bool,
+    pub fields: Vec<SinkField>,
+}
+
+impl SinkInstance {
+    /// A brand-new instance of `spec` with the schema's defaults.
+    fn from_spec(id: &str, spec: &SinkType) -> Self {
+        let fields = spec
+            .fields
+            .iter()
+            .map(|field_spec| SinkField {
+                control: control_for(field_spec, &field_spec.default, true),
+                spec: field_spec.clone(),
+            })
+            .collect();
+        Self {
+            id: id.to_owned(),
+            kind: spec.id.clone(),
+            type_label: spec.label.clone(),
+            type_description: spec.description.clone(),
+            missing_type: false,
+            label: TextEdit::new(spec.label.clone()),
+            enabled: true,
+            fields,
+        }
+    }
+
+    /// An instance from a `config.sinks` entry. `type` defaults to the instance id, a missing
+    /// `label` comes from the type, and `enabled` falls back to the caller's guess (the legacy
+    /// `enabled_sinks` list, or "it is the default").
+    fn from_block(
+        id: &str,
+        block: &Map<String, Value>,
+        types: &[SinkType],
+        enabled_default: bool,
+    ) -> Self {
+        let kind = block
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|kind| !kind.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        let spec = types.iter().find(|sink_type| sink_type.id == kind);
+        let label = block
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned)
+            .or_else(|| spec.map(|spec| spec.label.clone()))
+            .unwrap_or_else(|| kind.clone());
+        let enabled = block
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(enabled_default);
+        let fields = spec
+            .map(|spec| {
+                spec.fields
+                    .iter()
+                    .map(|field_spec| {
+                        let value = block.get(&field_spec.key).unwrap_or(&field_spec.default);
+                        SinkField {
+                            spec: field_spec.clone(),
+                            control: control_for(field_spec, value, false),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (type_label, type_description) = match spec {
+            Some(spec) => (spec.label.clone(), spec.description.clone()),
+            None => (kind.clone(), String::new()),
+        };
+        Self {
+            id: id.to_owned(),
+            kind,
+            type_label,
+            type_description,
+            missing_type: spec.is_none(),
+            label: TextEdit::new(label),
+            enabled,
+            fields,
+        }
+    }
+
+    pub fn field_mut(&mut self, key: &str) -> Option<&mut SinkField> {
+        self.fields.iter_mut().find(|field| field.spec.key == key)
+    }
+}
 
 /// Everything the settings form edits.
 pub struct Draft {
-    /// Default notes app (sink id).
+    /// Default notes app: an instance id from `sinks`.
     pub sink: String,
-    /// Every known sink, in display order, with its enabled flag.
-    pub enabled: Vec<EnabledSink>,
-
-    // Notes apps
-    pub markdown_dir: TextEdit,
-    pub notecraft_notebook: TextEdit,
-    pub notecraft_section: TextEdit,
-    pub notecraft_notebooks: TextEdit,
-    pub notecraft_page_format: String,
-    pub anchor_base_url: TextEdit,
-    pub anchor_token_file: TextEdit,
-    pub anchor_tag: TextEdit,
-    pub anchor_timeout_s: TextEdit,
+    /// Configured notes apps, in config order.
+    pub sinks: Vec<SinkInstance>,
 
     // Audio
     pub audio_source: TextEdit,
@@ -85,21 +193,15 @@ pub struct Draft {
     pub backoff_s: TextEdit,
 }
 
+fn edit(text: impl Into<String>) -> TextEdit {
+    TextEdit::new(text)
+}
+
 impl Default for Draft {
     fn default() -> Self {
-        let edit = |text: &str| TextEdit::new(text);
         Self {
             sink: String::new(),
-            enabled: Vec::new(),
-            markdown_dir: edit(""),
-            notecraft_notebook: edit(""),
-            notecraft_section: edit(""),
-            notecraft_notebooks: edit(""),
-            notecraft_page_format: String::new(),
-            anchor_base_url: edit(""),
-            anchor_token_file: edit(""),
-            anchor_tag: edit(""),
-            anchor_timeout_s: edit(""),
+            sinks: Vec::new(),
             audio_source: edit(""),
             speech_threshold: edit(""),
             silence_hold_ms: edit(""),
@@ -119,33 +221,6 @@ impl Default for Draft {
     }
 }
 
-/// The built-in sinks, used when the daemon's metadata doesn't list any.
-pub fn builtin_sinks() -> Vec<NamedId> {
-    vec![
-        NamedId {
-            id: "notecraft".into(),
-            label: "Notecraft".into(),
-        },
-        NamedId {
-            id: "anchor".into(),
-            label: "Anchor".into(),
-        },
-        NamedId {
-            id: "markdown".into(),
-            label: "Markdown".into(),
-        },
-    ]
-}
-
-/// The sink choices to show: the daemon's list, else the built-in three.
-pub fn sink_choices(meta: &Meta) -> Vec<NamedId> {
-    if meta.sinks.is_empty() {
-        builtin_sinks()
-    } else {
-        meta.sinks.clone()
-    }
-}
-
 impl Draft {
     /// Fill the form from a full config object and the daemon's metadata.
     pub fn from_config(config: &Value, meta: &Meta) -> Self {
@@ -153,7 +228,8 @@ impl Draft {
             .unwrap_or_default()
             .trim()
             .to_owned();
-        let listed: Vec<String> = at(config, &["enabled_sinks"])
+        // Older configs kept enablement in `enabled_sinks`; read it so they load sensibly.
+        let legacy_enabled: Vec<String> = at(config, &["enabled_sinks"])
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -165,39 +241,29 @@ impl Draft {
             })
             .unwrap_or_default();
 
-        let mut enabled: Vec<EnabledSink> = sink_choices(meta)
-            .into_iter()
-            .map(|named| EnabledSink {
-                enabled: listed.contains(&named.id) || named.id == sink,
-                id: named.id,
-                label: named.label,
-            })
-            .collect();
-        for id in &listed {
-            if !enabled.iter().any(|row| &row.id == id) {
-                enabled.push(EnabledSink {
-                    id: id.clone(),
-                    label: id.clone(),
-                    enabled: true,
-                });
+        let types = &meta.sink_types;
+        let mut sinks: Vec<SinkInstance> = Vec::new();
+        if let Some(blocks) = at(config, &["sinks"]).and_then(Value::as_object) {
+            for (id, block) in blocks {
+                let Some(block) = block.as_object() else {
+                    continue;
+                };
+                let guess = legacy_enabled.iter().any(|name| name == id) || *id == sink;
+                sinks.push(SinkInstance::from_block(id, block, types, guess));
             }
         }
-        if !sink.is_empty() && !enabled.iter().any(|row| row.id == sink) {
-            enabled.push(EnabledSink {
-                id: sink.clone(),
-                label: sink.clone(),
-                enabled: true,
-            });
+        if !sink.is_empty() {
+            if let Some(instance) = sinks.iter_mut().find(|instance| instance.id == sink) {
+                instance.enabled = true;
+            } else {
+                // The default names no existing entry: show it as an empty instance so it can
+                // be filled in or removed.
+                let mut block = Map::new();
+                block.insert("type".into(), json!(sink));
+                sinks.push(SinkInstance::from_block(&sink, &block, types, true));
+            }
         }
 
-        let page_format =
-            str_at(config, &["sinks", "notecraft", "page_format"]).unwrap_or_default();
-        let page_format = match page_format.trim() {
-            "cmgfm" => "cmgfm",
-            "html" => "html",
-            "md" => "cmgfm",
-            _ => "",
-        };
         let device = str_at(config, &["stt", "device"]).unwrap_or_else(|| "cuda".into());
         let compute_type =
             str_at(config, &["stt", "compute_type"]).unwrap_or_else(|| "float16".into());
@@ -205,33 +271,7 @@ impl Draft {
 
         Self {
             sink,
-            enabled,
-            markdown_dir: edit(
-                str_at(config, &["sinks", "markdown", "dir"])
-                    .unwrap_or_else(|| "~/notes/daily".into()),
-            ),
-            notecraft_notebook: edit(
-                str_at(config, &["sinks", "notecraft", "notebook"])
-                    .unwrap_or_else(|| "Pushnote".into()),
-            ),
-            notecraft_section: edit(
-                str_at(config, &["sinks", "notecraft", "section"])
-                    .unwrap_or_else(|| "Daily".into()),
-            ),
-            notecraft_notebooks: edit(
-                str_at(config, &["sinks", "notecraft", "notebooks"]).unwrap_or_default(),
-            ),
-            notecraft_page_format: page_format.to_owned(),
-            anchor_base_url: edit(
-                str_at(config, &["sinks", "anchor", "base_url"]).unwrap_or_default(),
-            ),
-            anchor_token_file: edit(
-                str_at(config, &["sinks", "anchor", "token_file"]).unwrap_or_default(),
-            ),
-            anchor_tag: edit(str_at(config, &["sinks", "anchor", "tag"]).unwrap_or_default()),
-            anchor_timeout_s: edit(
-                num_at(config, &["sinks", "anchor", "timeout_s"]).unwrap_or_else(|| "10".into()),
-            ),
+            sinks,
             audio_source: edit(str_at(config, &["audio", "source"]).unwrap_or_default()),
             speech_threshold: edit(
                 num_at(config, &["audio", "speech_threshold"]).unwrap_or_else(|| "350".into()),
@@ -270,19 +310,26 @@ impl Draft {
     /// Every editable value as plain strings, in a fixed order, for the "unsaved changes" check.
     pub fn snapshot(&self) -> Vec<String> {
         let mut out: Vec<String> = vec![self.sink.clone()];
-        for row in &self.enabled {
-            out.push(format!("{}={}", row.id, u8::from(row.enabled)));
+        for instance in &self.sinks {
+            out.push(format!(
+                "{}|{}|{}|{}|{}",
+                instance.id,
+                instance.kind,
+                instance.label.text,
+                u8::from(instance.enabled),
+                u8::from(instance.missing_type)
+            ));
+            for field in &instance.fields {
+                out.push(match &field.control {
+                    FieldControl::Text(edit) | FieldControl::Number(edit) => {
+                        format!("{}={}", field.spec.key, edit.text)
+                    }
+                    FieldControl::Bool(on) => format!("{}={}", field.spec.key, u8::from(*on)),
+                    FieldControl::Choice(value) => format!("{}={}", field.spec.key, value),
+                });
+            }
         }
         out.extend([
-            self.markdown_dir.text.clone(),
-            self.notecraft_notebook.text.clone(),
-            self.notecraft_section.text.clone(),
-            self.notecraft_notebooks.text.clone(),
-            self.notecraft_page_format.clone(),
-            self.anchor_base_url.text.clone(),
-            self.anchor_token_file.text.clone(),
-            self.anchor_tag.text.clone(),
-            self.anchor_timeout_s.text.clone(),
             self.audio_source.text.clone(),
             self.speech_threshold.text.clone(),
             self.silence_hold_ms.text.clone(),
@@ -302,53 +349,103 @@ impl Draft {
         out
     }
 
-    pub fn is_enabled(&self, sink: &str) -> bool {
-        self.enabled.iter().any(|row| row.id == sink && row.enabled)
+    // ---------------------------------------------------------------- notes apps
+
+    pub fn instance(&self, id: &str) -> Option<&SinkInstance> {
+        self.sinks.iter().find(|instance| instance.id == id)
     }
 
-    pub fn set_enabled(&mut self, sink: &str, on: bool) {
-        // The default app always stays enabled; it is enforced here as well as in the view.
-        if !on && self.sink == sink {
+    pub fn instance_mut(&mut self, id: &str) -> Option<&mut SinkInstance> {
+        self.sinks.iter_mut().find(|instance| instance.id == id)
+    }
+
+    pub fn sink_enabled(&self, id: &str) -> bool {
+        self.instance(id).is_some_and(|instance| instance.enabled)
+    }
+
+    /// Turn a notes app on or off. The default app stays on (enforced here and in the view).
+    pub fn set_sink_enabled(&mut self, id: &str, on: bool) {
+        if !on && self.sink == id {
             return;
         }
-        if let Some(row) = self.enabled.iter_mut().find(|row| row.id == sink) {
-            row.enabled = on;
+        if let Some(instance) = self.instance_mut(id) {
+            instance.enabled = on;
         }
     }
 
-    /// Make `sink` the default, turning it on if it was off.
-    pub fn choose_default(&mut self, sink: &str) {
-        self.sink = sink.to_owned();
-        if let Some(row) = self.enabled.iter_mut().find(|row| row.id == sink) {
-            row.enabled = true;
-        } else {
-            self.enabled.push(EnabledSink {
-                id: sink.to_owned(),
-                label: sink.to_owned(),
-                enabled: true,
-            });
+    /// Make `id` the default notes app, turning it on if it was off.
+    pub fn choose_default(&mut self, id: &str) {
+        if let Some(instance) = self.instance_mut(id) {
+            instance.enabled = true;
+            self.sink = id.to_owned();
         }
     }
+
+    /// Add a new instance of `type_id` with the schema's defaults. The first app also becomes
+    /// the default. Returns the new instance's id.
+    pub fn add_sink(&mut self, type_id: &str, types: &[SinkType]) -> Option<String> {
+        let spec = types.iter().find(|sink_type| sink_type.id == type_id)?;
+        let id = unique_sink_id(&spec.id, &self.sinks);
+        self.sinks.push(SinkInstance::from_spec(&id, spec));
+        if self.sink.trim().is_empty()
+            || !self.sinks.iter().any(|instance| instance.id == self.sink)
+        {
+            self.sink = id.clone();
+        }
+        Some(id)
+    }
+
+    /// Remove a notes app. When it was the default, the first enabled app left takes over (or
+    /// the first app at all, switched on), so the draft keeps a valid default while it has apps.
+    pub fn remove_sink(&mut self, id: &str) {
+        let Some(index) = self.sinks.iter().position(|instance| instance.id == id) else {
+            return;
+        };
+        self.sinks.remove(index);
+        if self.sink == id {
+            let next = self
+                .sinks
+                .iter()
+                .find(|instance| instance.enabled)
+                .or_else(|| self.sinks.first())
+                .map(|instance| instance.id.clone());
+            self.sink = next.unwrap_or_default();
+            let next_default = self.sink.clone();
+            if let Some(instance) = self.instance_mut(&next_default) {
+                instance.enabled = true;
+            }
+        }
+    }
+
+    /// The control of one notes-app field, for handlers and tests.
+    pub fn field_control_mut(&mut self, id: &str, key: &str) -> Option<&mut FieldControl> {
+        self.instance_mut(id)?
+            .field_mut(key)
+            .map(|field| &mut field.control)
+    }
+
+    /// Set a text or number field (also used by review scenes).
+    pub fn set_field_text(&mut self, id: &str, key: &str, value: &str) -> bool {
+        match self.field_control_mut(id, key) {
+            Some(FieldControl::Text(edit) | FieldControl::Number(edit)) => {
+                edit.replace_text(value);
+                true
+            }
+            Some(FieldControl::Choice(current)) => {
+                *current = value.to_owned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // ---------------------------------------------------------------- config.set
 
     /// Build the full config object from `base` plus the form. Returns every field error when
     /// anything doesn't parse.
-    pub fn build_config(&self, base: &Value) -> Result<Value, Vec<(Field, String)>> {
-        let mut errors: Vec<(Field, String)> = Vec::new();
+    pub fn build_config(&self, base: &Value) -> Result<Value, Vec<(Problem, String)>> {
+        let mut errors: Vec<(Problem, String)> = Vec::new();
         let mut root = base.as_object().cloned().unwrap_or_default();
-
-        // --- sink + enabled_sinks
-        let sink = self.sink.trim().to_owned();
-        let mut enabled: Vec<String> = self
-            .enabled
-            .iter()
-            .filter(|row| row.enabled)
-            .map(|row| row.id.clone())
-            .collect();
-        if !sink.is_empty() && !enabled.contains(&sink) {
-            enabled.push(sink.clone());
-        }
-        root.insert("sink".into(), json!(sink));
-        root.insert("enabled_sinks".into(), json!(enabled));
 
         // --- audio
         let mut audio = section_object(&root, "audio");
@@ -397,7 +494,10 @@ impl Draft {
         let mut stt = section_object(&root, "stt");
         let model = self.stt_model.text.trim().to_owned();
         if model.is_empty() {
-            errors.push((Field::SttModel, "Enter a model name.".into()));
+            errors.push((
+                Problem::Fixed(Field::SttModel),
+                "Enter a model name.".into(),
+            ));
         } else {
             stt.insert("model".into(), json!(model));
         }
@@ -416,7 +516,7 @@ impl Draft {
         let language = self.stt_language.text.trim().to_owned();
         if !valid_language(&language) {
             errors.push((
-                Field::SttLanguage,
+                Problem::Fixed(Field::SttLanguage),
                 "Use a language code such as en or pt-BR.".into(),
             ));
         } else {
@@ -462,103 +562,117 @@ impl Draft {
                 outbox.insert("backoff_s".into(), Value::Array(values));
             }
             Err(()) => errors.push((
-                Field::OutboxBackoff,
+                Problem::Fixed(Field::OutboxBackoff),
                 "Enter seconds separated by commas, like 5, 15, 60.".into(),
             )),
         }
         root.insert("outbox".into(), Value::Object(outbox));
 
-        // --- sinks
-        let mut sinks = section_object(&root, "sinks");
+        // --- notes apps: `sink` (the default) and `sinks` (one object per instance)
+        let default_id = self.sink.trim().to_owned();
+        root.remove("enabled_sinks");
+        root.insert("sink".into(), json!(default_id));
 
-        let mut markdown = section_object(&sinks, "markdown");
-        let dir = self.markdown_dir.text.trim().to_owned();
-        if dir.is_empty() {
-            errors.push((
-                Field::MarkdownDir,
-                "Enter a folder for the daily notes.".into(),
-            ));
-        } else {
-            markdown.insert("dir".into(), json!(dir));
-        }
-        sinks.insert("markdown".into(), Value::Object(markdown));
-
-        let mut notecraft = section_object(&sinks, "notecraft");
-        let notebook = self.notecraft_notebook.text.trim().to_owned();
-        if notebook.is_empty() {
-            errors.push((
-                Field::NotecraftNotebook,
-                "Enter the notebook to file notes in.".into(),
-            ));
-        } else {
-            notecraft.insert("notebook".into(), json!(notebook));
-        }
-        let section = self.notecraft_section.text.trim().to_owned();
-        if section.is_empty() {
-            errors.push((
-                Field::NotecraftSection,
-                "Enter the section to file notes in.".into(),
-            ));
-        } else {
-            notecraft.insert("section".into(), json!(section));
-        }
-        notecraft.insert(
-            "notebooks".into(),
-            json!(self.notecraft_notebooks.text.trim()),
-        );
-        let page_format = match self.notecraft_page_format.trim() {
-            "cmgfm" => "cmgfm",
-            "html" => "html",
-            "" => "",
-            _ => {
+        let base_sinks = root
+            .get("sinks")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let mut sinks_out = Map::new();
+        let mut enabled_count = 0usize;
+        for instance in &self.sinks {
+            // Unknown keys of an existing app survive; a new app starts from an empty object.
+            let mut block = base_sinks
+                .get(&instance.id)
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            block.insert("type".into(), json!(instance.kind));
+            let label = instance.label.text.trim().to_owned();
+            if label.is_empty() {
                 errors.push((
-                    Field::NotecraftPageFormat,
-                    "Choose CMGFM, HTML, or the notebook default.".into(),
+                    Problem::SinkLabel(instance.id.clone()),
+                    "Enter a name for this notes app.".into(),
                 ));
-                "cmgfm"
+            } else {
+                block.insert("label".into(), json!(label));
             }
-        };
-        notecraft.insert("page_format".into(), json!(page_format));
-        sinks.insert("notecraft".into(), Value::Object(notecraft));
+            block.insert("enabled".into(), json!(instance.enabled));
+            if instance.enabled {
+                enabled_count += 1;
+            }
+            for field in &instance.fields {
+                let key = field.spec.key.clone();
+                let title = field.spec.label.clone();
+                match &field.control {
+                    FieldControl::Text(edit) => {
+                        let value = edit.text.trim().to_owned();
+                        if field.spec.required && value.is_empty() {
+                            errors.push((
+                                Problem::SinkField(instance.id.clone(), key),
+                                format!("{title} is required."),
+                            ));
+                        } else {
+                            block.insert(key, json!(value));
+                        }
+                    }
+                    FieldControl::Number(edit) => {
+                        let raw = edit.text.trim();
+                        if raw.is_empty() && !field.spec.required {
+                            block.insert(key, field.spec.default.clone());
+                        } else {
+                            match number_value(raw) {
+                                Some(value) => {
+                                    block.insert(key, value);
+                                }
+                                None => errors.push((
+                                    Problem::SinkField(instance.id.clone(), key),
+                                    "Enter a number.".into(),
+                                )),
+                            }
+                        }
+                    }
+                    FieldControl::Bool(on) => {
+                        block.insert(key, json!(on));
+                    }
+                    FieldControl::Choice(value) => {
+                        let options: &[FieldOption] = match &field.spec.kind {
+                            FieldKind::Choice(options) => options,
+                            _ => &[],
+                        };
+                        let listed = options.is_empty()
+                            || options.iter().any(|option| &option.value == value);
+                        let blank_not_offered = value.is_empty()
+                            && !options.iter().any(|option| option.value.is_empty());
+                        if !listed || (field.spec.required && blank_not_offered) {
+                            errors.push((
+                                Problem::SinkField(instance.id.clone(), key),
+                                "Pick one of the options.".into(),
+                            ));
+                        } else {
+                            block.insert(key, json!(value));
+                        }
+                    }
+                }
+            }
+            sinks_out.insert(instance.id.clone(), Value::Object(block));
+        }
+        root.insert("sinks".into(), Value::Object(sinks_out));
 
-        let mut anchor = section_object(&sinks, "anchor");
-        let base_url = self
-            .anchor_base_url
-            .text
-            .trim()
-            .trim_end_matches('/')
-            .to_owned();
-        if !valid_http_url(&base_url) {
-            errors.push((
-                Field::AnchorBaseUrl,
-                "Enter an http:// or https:// address.".into(),
-            ));
-        } else {
-            anchor.insert("base_url".into(), json!(base_url));
+        // The list as a whole must have apps, a default, and keep the default on.
+        if self.sinks.is_empty() {
+            errors.push((Problem::Sinks, "Add at least one notes app.".into()));
+        } else if enabled_count == 0 {
+            errors.push((Problem::Sinks, "Keep at least one notes app on.".into()));
+        } else if !self.sinks.iter().any(|instance| instance.id == default_id) {
+            errors.push((Problem::Sinks, "Choose a default notes app.".into()));
+        } else if !self
+            .sinks
+            .iter()
+            .any(|instance| instance.id == default_id && instance.enabled)
+        {
+            errors.push((Problem::Sinks, "The default notes app must stay on.".into()));
         }
-        let token_file = self.anchor_token_file.text.trim().to_owned();
-        if token_file.is_empty() {
-            errors.push((
-                Field::AnchorTokenFile,
-                "Enter the path to the file holding your Anchor token.".into(),
-            ));
-        } else {
-            anchor.insert("token_file".into(), json!(token_file));
-        }
-        anchor.insert("tag".into(), json!(self.anchor_tag.text.trim()));
-        if let Some(v) = float_field(
-            &mut errors,
-            Field::AnchorTimeout,
-            &self.anchor_timeout_s.text,
-            None,
-            Some(0.0),
-            "Enter a number of seconds greater than 0.",
-        ) {
-            anchor.insert("timeout_s".into(), json!(v));
-        }
-        sinks.insert("anchor".into(), Value::Object(anchor));
-
-        root.insert("sinks".into(), Value::Object(sinks));
 
         if errors.is_empty() {
             Ok(Value::Object(root))
@@ -568,8 +682,108 @@ impl Draft {
     }
 }
 
-fn edit(text: String) -> TextEdit {
-    TextEdit::new(text)
+/// The control for a field's current value. `fresh` (a brand-new instance) keeps a choice on one
+/// of its options; a loaded value is kept as found so nothing changes behind the user's back.
+fn control_for(spec: &FieldSpec, value: &Value, fresh: bool) -> FieldControl {
+    match &spec.kind {
+        FieldKind::Text => {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            FieldControl::Text(TextEdit::new(text))
+        }
+        FieldKind::Number => {
+            let text = match value {
+                Value::Number(number) => number.to_string(),
+                Value::String(text) => text.clone(),
+                _ => scalar_text(&spec.default),
+            };
+            FieldControl::Number(TextEdit::new(text))
+        }
+        FieldKind::Bool => FieldControl::Bool(
+            value
+                .as_bool()
+                .unwrap_or_else(|| spec.default.as_bool().unwrap_or(false)),
+        ),
+        FieldKind::Choice(options) => {
+            let mut selected = match value {
+                Value::String(text) => text.clone(),
+                Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            if fresh
+                && !options.is_empty()
+                && !options.iter().any(|option| option.value == selected)
+            {
+                selected = options[0].value.clone();
+            }
+            FieldControl::Choice(selected)
+        }
+    }
+}
+
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// A JSON number from field text: whole numbers stay integers, everything else is a float.
+fn number_value(raw: &str) -> Option<Value> {
+    if raw.is_empty() {
+        return None;
+    }
+    if !raw.contains(['.', 'e', 'E']) {
+        if let Ok(whole) = raw.parse::<i64>() {
+            return Some(json!(whole));
+        }
+    }
+    raw.parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .map(|number| json!(number))
+}
+
+/// An instance id for a new app: the type id, or `type-2`, `type-3`, … when it is taken.
+pub fn unique_sink_id(type_id: &str, taken: &[SinkInstance]) -> String {
+    let base = sanitize_id(type_id);
+    if !taken.iter().any(|instance| instance.id == base) {
+        return base;
+    }
+    let mut n = 2u32;
+    loop {
+        let candidate = format!("{base}-{n}");
+        if !taken.iter().any(|instance| instance.id == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn sanitize_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-').to_owned();
+    if trimmed.is_empty() {
+        "app".to_owned()
+    } else {
+        trimmed
+    }
 }
 
 fn at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
@@ -621,7 +835,7 @@ fn section_object(parent: &Map<String, Value>, key: &str) -> Map<String, Value> 
 }
 
 fn int_field(
-    errors: &mut Vec<(Field, String)>,
+    errors: &mut Vec<(Problem, String)>,
     field: Field,
     raw: &str,
     min: i64,
@@ -630,14 +844,14 @@ fn int_field(
     match raw.trim().parse::<i64>() {
         Ok(number) if number >= min => Some(number),
         _ => {
-            errors.push((field, message.to_owned()));
+            errors.push((Problem::Fixed(field), message.to_owned()));
             None
         }
     }
 }
 
 fn float_field(
-    errors: &mut Vec<(Field, String)>,
+    errors: &mut Vec<(Problem, String)>,
     field: Field,
     raw: &str,
     min: Option<f64>,
@@ -657,7 +871,7 @@ fn float_field(
             Some(number)
         }
         _ => {
-            errors.push((field, message.to_owned()));
+            errors.push((Problem::Fixed(field), message.to_owned()));
             None
         }
     }
@@ -703,19 +917,6 @@ fn valid_language(text: &str) -> bool {
     })
 }
 
-fn valid_http_url(text: &str) -> bool {
-    let rest = text
-        .strip_prefix("http://")
-        .or_else(|| text.strip_prefix("https://"));
-    let Some(rest) = rest else {
-        return false;
-    };
-    let host = rest.split('/').next().unwrap_or("");
-    !host.is_empty()
-        && !host.chars().any(char::is_whitespace)
-        && !text.chars().any(char::is_whitespace)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,30 +927,66 @@ mod tests {
         Meta::from_value(&json!({
             "version": "0.1.0",
             "config_path": "/home/me/.config/pushnote/config.toml",
-            "sinks": [{"id": "notecraft", "label": "Notecraft"}, {"id": "anchor", "label": "Anchor"}, {"id": "markdown", "label": "Markdown"}],
             "audio_sources": [{"id": "alsa_input.usb-x", "label": "USB Mic Mono"}],
             "stt_models": ["large-v3-turbo", "small"],
             "stt_devices": ["cuda", "cpu"],
             "stt_compute_types": ["float16", "int8"],
-            "preview_modes": ["overlay", "auto", "kdialog", "none"]
+            "preview_modes": ["overlay", "auto", "kdialog", "none"],
+            "sink_types": [
+                {"id": "markdown", "label": "Markdown / Obsidian folder", "description": "Daily Markdown files in a folder.", "fields": [
+                    {"key": "dir", "label": "Folder", "type": "text", "default": "~/notes/daily", "required": true, "hint": "Point at an Obsidian daily-notes folder or any folder."}
+                ]},
+                {"id": "notecraft", "label": "Notecraft", "description": "A NoteCraft notebook with a Daily section and one page per day.", "fields": [
+                    {"key": "notebook", "label": "Notebook", "type": "text", "default": "Pushnote", "required": true},
+                    {"key": "section", "label": "Section", "type": "text", "default": "Daily", "required": true},
+                    {"key": "notebooks", "label": "Notebooks folder (optional)", "type": "text", "default": "", "required": false},
+                    {"key": "page_format", "label": "Page format", "type": "choice", "default": "cmgfm", "required": false,
+                     "options": [{"value": "cmgfm", "label": "Markdown (cmgfm)"}, {"value": "html", "label": "HTML"}, {"value": "", "label": "Notebook default"}]}
+                ]},
+                {"id": "anchor", "label": "Anchor", "description": "A self-hosted Anchor server.", "fields": [
+                    {"key": "base_url", "label": "Server URL", "type": "text", "default": "http://localhost:3240", "required": true},
+                    {"key": "token_file", "label": "Token file", "type": "text", "default": "~/.config/pushnote/anchor.token", "required": true},
+                    {"key": "tag", "label": "Tag", "type": "text", "default": "voice", "required": true},
+                    {"key": "timeout_s", "label": "Timeout (s)", "type": "number", "default": 10, "required": false}
+                ]},
+                {"id": "command", "label": "Command", "description": "Run your own program with the note JSON on stdin.", "fields": [
+                    {"key": "command", "label": "Command", "type": "text", "default": "", "required": true, "hint": "Executable and arguments, e.g. ~/bin/add-to-my-notes"},
+                    {"key": "timeout_s", "label": "Timeout (s)", "type": "number", "default": 15, "required": false}
+                ]},
+                {"id": "webhook", "label": "Webhook", "description": "POST the note JSON to a URL.", "fields": [
+                    {"key": "url", "label": "URL", "type": "text", "default": "", "required": true},
+                    {"key": "headers", "label": "Headers (JSON, optional)", "type": "text", "default": "", "required": false, "hint": "{\"Authorization\":\"Bearer ...\"}"},
+                    {"key": "timeout_s", "label": "Timeout (s)", "type": "number", "default": 10, "required": false}
+                ]},
+                {"id": "myapp", "label": "My App", "description": "A plugin notes app.", "fields": [
+                    {"key": "title", "label": "Title", "type": "text", "default": "starter", "required": true},
+                    {"key": "flavour", "label": "Flavour", "type": "choice", "default": "sweet", "required": false,
+                     "options": [{"value": "sweet", "label": "Sweet"}, {"value": "salty", "label": "Salty"}]},
+                    {"key": "loud", "label": "Loud", "type": "bool", "default": true, "required": false},
+                    {"key": "retries", "label": "Retries", "type": "number", "default": 2, "required": false}
+                ]}
+            ]
         }))
     }
 
     pub fn sample_config() -> Value {
         json!({
             "sink": "notecraft",
-            "enabled_sinks": ["notecraft", "anchor", "markdown"],
             "audio": {"source": "alsa_input.usb-x", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "startup_skip_s": 0.6},
             "stt": {"model": "large-v3-turbo", "device": "cuda", "compute_type": "float16", "language": "en"},
             "preview": {"mode": "overlay", "timeout_s": 30.0, "overlay_bin": ""},
             "outbox": {"poll_seconds": 2.0, "backoff_s": [5, 15, 60, 300, 900, 3600]},
             "sinks": {
-                "markdown": {"dir": "~/notes/daily"},
-                "notecraft": {"notebook": "Pushnote", "section": "Daily", "notebooks": "", "page_format": "cmgfm"},
-                "anchor": {"base_url": "http://localhost:3240", "token_file": "~/.config/pushnote/anchor.token", "tag": "voice", "timeout_s": 10.0}
+                "notecraft": {"type": "notecraft", "label": "Notecraft", "enabled": true, "notebook": "Pushnote", "section": "Daily", "notebooks": "", "page_format": "cmgfm"},
+                "anchor": {"type": "anchor", "label": "Anchor", "enabled": true, "base_url": "http://localhost:3240", "token_file": "~/.config/pushnote/anchor.token", "tag": "voice", "timeout_s": 10.0},
+                "markdown": {"type": "markdown", "label": "Markdown folder", "enabled": true, "dir": "~/notes/daily"}
             },
             "future_section": {"kept": true}
         })
+    }
+
+    fn errors_of(draft: &Draft, base: &Value) -> Vec<(Problem, String)> {
+        draft.build_config(base).expect_err("should not validate")
     }
 
     #[test]
@@ -757,19 +994,30 @@ mod tests {
         let meta = sample_meta();
         let config = sample_config();
         let draft = Draft::from_config(&config, &meta);
+        assert_eq!(draft.sinks.len(), 3);
+        let ids: Vec<&str> = draft
+            .sinks
+            .iter()
+            .map(|instance| instance.id.as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["notecraft", "anchor", "markdown"],
+            "config order is kept"
+        );
         let built = draft.build_config(&config).expect("valid");
         assert_eq!(
             built, config,
-            "unchanged draft rebuilds the same config, types and unknown keys included"
+            "unchanged draft rebuilds the same config, unknown keys included"
         );
+        assert!(built.get("enabled_sinks").is_none());
         assert!(built["audio"]["speech_threshold"].is_i64());
-        assert!(
-            built["preview"]["timeout_s"].is_f64() || built["preview"]["timeout_s"].is_number()
-        );
         assert_eq!(
             built["outbox"]["backoff_s"],
             json!([5, 15, 60, 300, 900, 3600])
         );
+        assert_eq!(built["sinks"]["anchor"]["timeout_s"], json!(10.0));
+        assert_eq!(built["sinks"]["notecraft"]["page_format"], "cmgfm");
     }
 
     #[test]
@@ -778,15 +1026,19 @@ mod tests {
         let config = sample_config();
         let mut draft = Draft::from_config(&config, &meta);
         draft.choose_default("markdown");
-        draft.set_enabled("anchor", false);
-        draft.set_enabled("notecraft", false);
-        draft.markdown_dir.replace_text("~/journal");
+        draft.set_sink_enabled("anchor", false);
+        draft.set_sink_enabled("notecraft", false);
+        assert!(draft.set_field_text("markdown", "dir", "~/journal"));
+        assert!(
+            draft.set_field_text("notecraft", "page_format", "html"),
+            "choice values are set like text"
+        );
+        assert!(draft.set_field_text("notecraft", "notebook", "Inbox"));
+        assert!(draft.set_field_text("anchor", "base_url", "https://anchor.example/"));
+        assert!(draft.set_field_text("anchor", "timeout_s", "4.5"));
         draft.silence_hold_ms.replace_text("900");
         draft.keep_audio = true;
         draft.startup_skip_s.replace_text("0.25");
-        draft.notecraft_page_format = String::new();
-        draft.anchor_base_url.replace_text("https://anchor.example");
-        draft.anchor_timeout_s.replace_text("4.5");
         draft.preview_mode = "none".into();
         draft.preview_timeout_s.replace_text("0");
         draft.backoff_s.replace_text("1.5, 10,60");
@@ -794,15 +1046,18 @@ mod tests {
         draft.stt_language.replace_text("pt-BR");
         let built = draft.build_config(&config).expect("valid");
         assert_eq!(built["sink"], "markdown");
-        assert_eq!(built["enabled_sinks"], json!(["markdown"]));
+        assert_eq!(built["sinks"]["markdown"]["enabled"], true);
+        assert_eq!(built["sinks"]["anchor"]["enabled"], false);
+        assert_eq!(built["sinks"]["notecraft"]["enabled"], false);
         assert_eq!(built["sinks"]["markdown"]["dir"], "~/journal");
         assert_eq!(built["audio"]["silence_hold_ms"], 900);
         assert_eq!(built["audio"]["keep_audio"], true);
         assert_eq!(built["audio"]["startup_skip_s"], 0.25);
-        assert_eq!(built["sinks"]["notecraft"]["page_format"], "");
+        assert_eq!(built["sinks"]["notecraft"]["page_format"], "html");
+        assert_eq!(built["sinks"]["notecraft"]["notebook"], "Inbox");
         assert_eq!(
             built["sinks"]["anchor"]["base_url"],
-            "https://anchor.example"
+            "https://anchor.example/"
         );
         assert_eq!(built["sinks"]["anchor"]["timeout_s"], 4.5);
         assert_eq!(built["preview"]["mode"], "none");
@@ -818,88 +1073,387 @@ mod tests {
     }
 
     #[test]
-    fn the_default_sink_cannot_be_switched_off() {
+    fn empty_choice_option_and_every_field_kind_round_trip() {
         let meta = sample_meta();
         let config = sample_config();
         let mut draft = Draft::from_config(&config, &meta);
-        draft.set_enabled("notecraft", false);
-        assert!(draft.is_enabled("notecraft"));
-        draft.choose_default("anchor");
-        draft.set_enabled("notecraft", false);
-        assert!(!draft.is_enabled("notecraft"));
-        assert!(draft.is_enabled("anchor"));
-        // Choosing a disabled app as default turns it on.
-        draft.set_enabled("anchor", false);
-        draft.choose_default("anchor");
-        assert!(draft.is_enabled("anchor"));
+        let id = draft
+            .add_sink("myapp", &meta.sink_types)
+            .expect("plugin type");
+        assert_eq!(id, "myapp");
+        // Defaults from the schema: text, choice, bool, number.
+        let instance = draft.instance("myapp").unwrap();
+        assert_eq!(instance.label.text, "My App");
+        assert_eq!(instance.kind, "myapp");
+        assert_eq!(instance.type_label, "My App");
+        assert_eq!(instance.type_description, "A plugin notes app.");
+        assert!(instance.enabled);
+        assert!(
+            matches!(&instance.fields.iter().find(|f| f.spec.key == "title").unwrap().control, FieldControl::Text(edit) if edit.text == "starter")
+        );
+        assert!(
+            matches!(&instance.fields.iter().find(|field| field.spec.key == "flavour").unwrap().control, FieldControl::Choice(value) if value == "sweet")
+        );
+        assert!(matches!(
+            &instance
+                .fields
+                .iter()
+                .find(|field| field.spec.key == "loud")
+                .unwrap()
+                .control,
+            FieldControl::Bool(true)
+        ));
+        assert!(
+            matches!(&instance.fields.iter().find(|field| field.spec.key == "retries").unwrap().control, FieldControl::Number(edit) if edit.text == "2")
+        );
+        // Edit each kind.
+        assert!(draft.set_field_text("myapp", "title", "  hello  "));
+        if let Some(FieldControl::Choice(value)) = draft.field_control_mut("myapp", "flavour") {
+            *value = "salty".into();
+        }
+        if let Some(FieldControl::Bool(on)) = draft.field_control_mut("myapp", "loud") {
+            *on = false;
+        }
+        assert!(draft.set_field_text("myapp", "retries", "7"));
+        draft
+            .instance_mut("myapp")
+            .unwrap()
+            .label
+            .replace_text("My Notes");
+        // The empty-string option is a real choice, and stays "" on the wire.
+        if let Some(FieldControl::Choice(value)) =
+            draft.field_control_mut("notecraft", "page_format")
+        {
+            *value = String::new();
+        }
+        let built = draft.build_config(&config).expect("valid");
+        let block = &built["sinks"]["myapp"];
+        assert_eq!(block["type"], "myapp");
+        assert_eq!(block["label"], "My Notes");
+        assert_eq!(block["enabled"], true);
+        assert_eq!(block["title"], "hello");
+        assert_eq!(block["flavour"], "salty");
+        assert_eq!(block["loud"], false);
+        assert_eq!(block["retries"], 7, "whole numbers stay integers");
+        assert_eq!(built["sinks"]["notecraft"]["page_format"], "");
     }
 
     #[test]
-    fn disabled_default_in_the_loaded_config_is_kept_usable() {
+    fn adding_an_instance_generates_unique_ids_and_first_one_is_default() {
+        let meta = sample_meta();
+        let empty = json!({"sink": "", "sinks": {}});
+        let mut draft = Draft::from_config(&empty, &meta);
+        assert!(draft.sinks.is_empty());
+        assert!(
+            draft.add_sink("nope", &meta.sink_types).is_none(),
+            "unknown type adds nothing"
+        );
+        assert_eq!(
+            draft.add_sink("command", &meta.sink_types).as_deref(),
+            Some("command")
+        );
+        assert_eq!(draft.sink, "command", "the first app becomes the default");
+        assert_eq!(draft.instance("command").unwrap().label.text, "Command");
+        assert_eq!(draft.instance("command").unwrap().enabled, true);
+        assert_eq!(
+            draft.add_sink("command", &meta.sink_types).as_deref(),
+            Some("command-2")
+        );
+        assert_eq!(draft.sink, "command", "later apps do not steal the default");
+        assert_eq!(
+            draft.add_sink("command", &meta.sink_types).as_deref(),
+            Some("command-3")
+        );
+        // Ids already in the config count as taken, and the type id is sanitised.
+        let taken = json!({"sink": "notecraft-2", "sinks": {"notecraft-2": {"type": "notecraft", "label": "Second", "enabled": true}}});
+        let mut draft = Draft::from_config(&taken, &meta);
+        assert_eq!(
+            draft.add_sink("notecraft", &meta.sink_types).as_deref(),
+            Some("notecraft")
+        );
+        assert_eq!(
+            draft.add_sink("notecraft", &meta.sink_types).as_deref(),
+            Some("notecraft-3")
+        );
+        assert_eq!(sanitize_id("My App!"), "my-app");
+        assert_eq!(sanitize_id("  "), "app");
+    }
+
+    #[test]
+    fn removing_the_default_passes_it_to_the_next_enabled_app() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.set_sink_enabled("anchor", false);
+        draft.remove_sink("notecraft");
+        assert_eq!(
+            draft.sink, "markdown",
+            "first enabled app left takes the default"
+        );
+        let ids: Vec<&str> = draft
+            .sinks
+            .iter()
+            .map(|instance| instance.id.as_str())
+            .collect();
+        assert_eq!(ids, ["anchor", "markdown"]);
+        // Removing the default when nothing else is enabled switches the next app on.
+        draft.remove_sink("markdown");
+        assert_eq!(draft.sink, "anchor");
+        assert!(draft.sink_enabled("anchor"));
+        // Removing a non-default app leaves the default alone; removing the last one clears it.
+        draft.choose_default("anchor");
+        draft.remove_sink("anchor");
+        assert_eq!(draft.sink, "");
+        assert!(draft.sinks.is_empty());
+        let errors = errors_of(&draft, &config);
+        assert!(
+            errors.iter().any(|(problem, _)| *problem == Problem::Sinks),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn the_default_cannot_be_switched_off_and_choosing_turns_it_on() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.set_sink_enabled("notecraft", false);
+        assert!(draft.sink_enabled("notecraft"), "the default stays on");
+        draft.choose_default("anchor");
+        draft.set_sink_enabled("notecraft", false);
+        assert!(!draft.sink_enabled("notecraft"));
+        draft.set_sink_enabled("anchor", false);
+        assert!(draft.sink_enabled("anchor"));
+        draft.choose_default("notecraft");
+        assert!(draft.sink_enabled("notecraft"));
+    }
+
+    #[test]
+    fn invalid_drafts_report_every_problem() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.set_field_text("notecraft", "notebook", "   ");
+        draft
+            .instance_mut("notecraft")
+            .unwrap()
+            .label
+            .replace_text(" ");
+        assert!(
+            !draft.set_field_text("anchor", "nope", "x"),
+            "unknown fields are not editable"
+        );
+        let mut errors = errors_of(&draft, &config);
+        let problems: Vec<&Problem> = errors.iter().map(|(problem, _)| problem).collect();
+        assert!(
+            problems.contains(&&Problem::SinkLabel("notecraft".into())),
+            "{errors:?}"
+        );
+        assert!(
+            problems.contains(&&Problem::SinkField("notecraft".into(), "notebook".into())),
+            "{errors:?}"
+        );
+        assert!(
+            !problems.contains(&&Problem::SinkField("notecraft".into(), "section".into())),
+            "section is fine"
+        );
+
+        // Numbers, required text and choice values on the plugin type.
+        draft.add_sink("myapp", &meta.sink_types);
+        draft.set_field_text("myapp", "title", "");
+        draft.set_field_text("myapp", "retries", "many");
+        if let Some(FieldControl::Choice(value)) = draft.field_control_mut("myapp", "flavour") {
+            *value = "umami".into();
+        }
+        errors = errors_of(&draft, &config);
+        let has = |id: &str, key: &str| {
+            errors
+                .iter()
+                .any(|(problem, _)| *problem == Problem::SinkField(id.into(), key.into()))
+        };
+        assert!(has("myapp", "title"), "{errors:?}");
+        assert!(has("myapp", "retries"), "{errors:?}");
+        assert!(has("myapp", "flavour"), "{errors:?}");
+        let title_error = errors
+            .iter()
+            .find(|(problem, _)| *problem == Problem::SinkField("myapp".into(), "title".into()))
+            .unwrap();
+        assert_eq!(title_error.1, "Title is required.");
+        // A required text field added fresh fails until filled.
+        draft.set_field_text("myapp", "retries", "3");
+        if let Some(FieldControl::Choice(value)) = draft.field_control_mut("myapp", "flavour") {
+            *value = "sweet".into();
+        }
+        draft.set_field_text("myapp", "title", "ok");
+        draft.set_field_text("notecraft", "notebook", "Pushnote");
+        draft
+            .instance_mut("notecraft")
+            .unwrap()
+            .label
+            .replace_text("Notecraft");
+        assert!(draft.build_config(&config).is_ok());
+
+        // Whole-list rules, forced past the view's guards.
+        let mut broken = Draft::from_config(&config, &meta);
+        broken.sink = "ghost".into();
+        let errors = errors_of(&broken, &config);
+        assert!(
+            errors
+                .iter()
+                .any(|(problem, msg)| *problem == Problem::Sinks
+                    && msg == "Choose a default notes app."),
+            "{errors:?}"
+        );
+        let mut broken = Draft::from_config(&config, &meta);
+        broken.instance_mut("notecraft").unwrap().enabled = false;
+        let errors = errors_of(&broken, &config);
+        assert!(
+            errors
+                .iter()
+                .any(|(problem, msg)| *problem == Problem::Sinks
+                    && msg == "The default notes app must stay on."),
+            "{errors:?}"
+        );
+        let mut broken = Draft::from_config(&config, &meta);
+        for instance in &mut broken.sinks {
+            instance.enabled = false;
+        }
+        let errors = errors_of(&broken, &config);
+        assert!(
+            errors
+                .iter()
+                .any(|(problem, msg)| *problem == Problem::Sinks
+                    && msg == "Keep at least one notes app on."),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn required_empty_fields_block_the_save() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let mut draft = Draft::from_config(&config, &meta);
+        let id = draft.add_sink("webhook", &meta.sink_types).unwrap();
+        assert_eq!(id, "webhook");
+        let errors = errors_of(&draft, &config);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].0,
+            Problem::SinkField("webhook".into(), "url".into())
+        );
+        assert_eq!(errors[0].1, "URL is required.");
+        // The hint is shown, the optional headers field may stay empty.
+        let headers = draft
+            .instance("webhook")
+            .unwrap()
+            .fields
+            .iter()
+            .find(|field| field.spec.key == "headers")
+            .unwrap();
+        assert_eq!(
+            headers.spec.hint.as_deref(),
+            Some("{\"Authorization\":\"Bearer ...\"}")
+        );
+        assert!(!headers.spec.required);
+        draft.set_field_text("webhook", "url", "https://hooks.example/pushnote");
+        draft.set_field_text("webhook", "headers", "{\"Authorization\":\"Bearer x\"}");
+        let built = draft.build_config(&config).expect("valid once url is set");
+        assert_eq!(
+            built["sinks"]["webhook"]["url"],
+            "https://hooks.example/pushnote"
+        );
+        assert_eq!(
+            built["sinks"]["webhook"]["headers"],
+            "{\"Authorization\":\"Bearer x\"}"
+        );
+        assert_eq!(
+            built["sinks"]["webhook"]["timeout_s"],
+            json!(10),
+            "untouched number uses its default"
+        );
+        // Empty optional number falls back to the schema default.
+        draft.set_field_text("webhook", "timeout_s", "");
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["sinks"]["webhook"]["timeout_s"], json!(10));
+    }
+
+    #[test]
+    fn legacy_payloads_load_and_are_saved_in_the_new_shape() {
+        let meta = sample_meta();
+        // Old shape: no `type`/`label`/`enabled` in the blocks, enablement in `enabled_sinks`.
+        let legacy = json!({
+            "sink": "anchor",
+            "enabled_sinks": ["anchor", "markdown"],
+            "audio": {"source": "", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "startup_skip_s": 0.6},
+            "stt": {"model": "small", "device": "cuda", "compute_type": "float16", "language": "en"},
+            "preview": {"mode": "overlay", "timeout_s": 30.0, "overlay_bin": ""},
+            "outbox": {"poll_seconds": 2.0, "backoff_s": [5, 15]},
+            "sinks": {
+                "anchor": {"base_url": "http://localhost:3240", "token_file": "~/.anchor.token", "tag": "voice", "timeout_s": 10.0},
+                "markdown": {"dir": "~/notes/daily"},
+                "custom": {"type": "unknown-plugin", "label": "Custom", "enabled": true, "x": 1}
+            }
+        });
+        let draft = Draft::from_config(&legacy, &meta);
+        assert_eq!(draft.sink, "anchor");
+        assert!(draft.sink_enabled("anchor") && draft.sink_enabled("markdown"));
+        assert!(
+            draft.sink_enabled("custom"),
+            "an explicit `enabled` wins over the legacy list"
+        );
+        let anchor = draft.instance("anchor").unwrap();
+        assert_eq!(anchor.kind, "anchor", "type defaults to the id");
+        assert_eq!(anchor.label.text, "Anchor", "label comes from the type");
+        let custom = draft.instance("custom").unwrap();
+        assert!(custom.missing_type);
+        assert_eq!(custom.kind, "unknown-plugin");
+        assert!(custom.fields.is_empty());
+        let built = draft.build_config(&legacy).expect("valid");
+        assert!(
+            built.get("enabled_sinks").is_none(),
+            "the old key is never sent again"
+        );
+        assert_eq!(built["sink"], "anchor");
+        assert_eq!(built["sinks"]["anchor"]["type"], "anchor");
+        assert_eq!(built["sinks"]["anchor"]["label"], "Anchor");
+        assert_eq!(built["sinks"]["anchor"]["enabled"], true);
+        assert_eq!(built["sinks"]["markdown"]["enabled"], true);
+        assert_eq!(
+            built["sinks"]["custom"],
+            json!({"type": "unknown-plugin", "label": "Custom", "enabled": true, "x": 1}),
+            "an unknown app type is kept as it was"
+        );
+    }
+
+    #[test]
+    fn extra_keys_inside_an_app_survive_a_save() {
         let meta = sample_meta();
         let mut config = sample_config();
-        config["sink"] = json!("anchor");
-        config["enabled_sinks"] = json!(["markdown"]);
+        config["sinks"]["anchor"]["extra_note"] = json!("keep me");
         let draft = Draft::from_config(&config, &meta);
-        assert!(
-            draft.is_enabled("anchor"),
-            "the default is always enabled in the form"
-        );
-        assert!(draft.is_enabled("markdown"));
-        assert!(!draft.is_enabled("notecraft"));
         let built = draft.build_config(&config).expect("valid");
-        assert_eq!(built["enabled_sinks"], json!(["anchor", "markdown"]));
+        assert_eq!(built["sinks"]["anchor"]["extra_note"], "keep me");
     }
 
     #[test]
-    fn validation_names_every_bad_field() {
+    fn snapshot_tracks_every_edit() {
         let meta = sample_meta();
         let config = sample_config();
         let mut draft = Draft::from_config(&config, &meta);
-        draft.speech_threshold.replace_text("-1");
-        draft.silence_hold_ms.replace_text("1.5");
-        draft.max_seconds.replace_text("0");
-        draft.startup_skip_s.replace_text("abc");
-        draft.stt_model.replace_text("   ");
-        draft.stt_language.replace_text("english language");
-        draft.preview_timeout_s.replace_text("-2");
-        draft.outbox_poll_seconds.replace_text("0");
-        draft.backoff_s.replace_text("5, soon");
-        draft.markdown_dir.replace_text(" ");
-        draft.notecraft_notebook.replace_text("");
-        draft.notecraft_section.replace_text("");
-        draft.anchor_base_url.replace_text("localhost:3240");
-        draft.anchor_token_file.replace_text("");
-        draft.anchor_timeout_s.replace_text("0");
-        let errors = draft.build_config(&config).unwrap_err();
-        let fields: Vec<Field> = errors.iter().map(|(field, _)| *field).collect();
-        for expected in [
-            Field::SpeechThreshold,
-            Field::SilenceHold,
-            Field::MaxSeconds,
-            Field::StartupSkip,
-            Field::SttModel,
-            Field::SttLanguage,
-            Field::PreviewTimeout,
-            Field::OutboxPoll,
-            Field::OutboxBackoff,
-            Field::MarkdownDir,
-            Field::NotecraftNotebook,
-            Field::NotecraftSection,
-            Field::AnchorBaseUrl,
-            Field::AnchorTokenFile,
-            Field::AnchorTimeout,
-        ] {
-            assert!(
-                fields.contains(&expected),
-                "missing error for {expected:?}: {errors:?}"
-            );
-        }
-        assert_eq!(errors.len(), 15);
+        let before = draft.snapshot();
+        assert_eq!(before, Draft::from_config(&config, &meta).snapshot());
+        draft.set_field_text("anchor", "tag", "changed");
+        assert_ne!(before, draft.snapshot());
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.add_sink("command", &meta.sink_types);
+        assert_ne!(before, draft.snapshot(), "adding an app is an edit");
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.choose_default("markdown");
+        assert_ne!(before, draft.snapshot());
     }
 
     #[test]
-    fn backoff_and_url_parsing() {
+    fn backoff_language_and_number_parsing() {
         assert_eq!(
             parse_backoff("5, 15, 60"),
             Ok(vec![json!(5), json!(15), json!(60)])
@@ -908,36 +1462,19 @@ mod tests {
         assert!(parse_backoff("").is_err());
         assert!(parse_backoff("5, x").is_err());
         assert!(parse_backoff("5, -1").is_err());
-        assert!(valid_http_url("http://localhost:3240"));
-        assert!(valid_http_url("https://notes.example/path"));
-        assert!(!valid_http_url("notes.example"));
-        assert!(!valid_http_url("http://"));
-        assert!(!valid_http_url("http://a b"));
         assert!(valid_language("en"));
         assert!(valid_language("pt-BR"));
         assert!(valid_language("zh_Hans"));
         assert!(!valid_language("e"));
         assert!(!valid_language("en us"));
         assert!(!valid_language(""));
-    }
-
-    #[test]
-    fn snapshot_tracks_edits_and_unknown_sinks_are_preserved() {
-        let meta = sample_meta();
-        let mut config = sample_config();
-        config["enabled_sinks"] = json!(["notecraft", "custom"]);
-        config["sinks"]["custom"] = json!({"x": 1});
-        let mut draft = Draft::from_config(&config, &meta);
-        let before = draft.snapshot();
-        assert_eq!(before, Draft::from_config(&config, &meta).snapshot());
-        assert!(draft
-            .enabled
-            .iter()
-            .any(|row| row.id == "custom" && row.enabled));
-        draft.anchor_tag.replace_text("changed");
-        assert_ne!(before, draft.snapshot());
-        let built = draft.build_config(&config).unwrap();
-        assert_eq!(built["enabled_sinks"], json!(["notecraft", "custom"]));
-        assert_eq!(built["sinks"]["custom"], json!({"x": 1}));
+        assert_eq!(number_value("10"), Some(json!(10)));
+        assert_eq!(number_value("-2"), Some(json!(-2)));
+        assert_eq!(number_value("10.5"), Some(json!(10.5)));
+        assert_eq!(number_value("1e2"), Some(json!(100.0)));
+        assert_eq!(number_value(""), None);
+        assert_eq!(number_value("ten"), None);
+        assert_eq!(number_value("NaN"), None);
+        assert_eq!(number_value("inf"), None);
     }
 }

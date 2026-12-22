@@ -12,12 +12,17 @@ use serde_json::{json, Value};
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// `$PUSHNOTE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR`, else `/tmp/pushnote-<uid>` — the same
-/// lookup the daemon's `paths.runtime_base()` does — then `pushnote.sock`.
-pub fn socket_path() -> PathBuf {
-    let base = env_dir("PUSHNOTE_RUNTIME_DIR")
+/// lookup the daemon's `paths.runtime_base()` does. Holds `pushnote.sock` and the tray's own
+/// control socket.
+pub fn runtime_dir() -> PathBuf {
+    env_dir("PUSHNOTE_RUNTIME_DIR")
         .or_else(|| env_dir("XDG_RUNTIME_DIR"))
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/pushnote-{}", uid())));
-    base.join("pushnote.sock")
+        .unwrap_or_else(|| PathBuf::from(format!("/tmp/pushnote-{}", uid())))
+}
+
+/// The daemon's socket: `pushnote.sock` in the runtime directory.
+pub fn socket_path() -> PathBuf {
+    runtime_dir().join("pushnote.sock")
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {

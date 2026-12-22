@@ -6,7 +6,8 @@ while pushnote is listening. It is a second binary in the same crate as `pushnot
 (which stays the preview card the daemon spawns per note).
 
 ```
-pushnote-tray        # tray icon + settings window (on demand) + recording pill (on demand)
+pushnote-tray               # tray icon + settings window (on demand) + recording pill (on demand)
+pushnote-tray --settings    # ask the running tray to open Settings (starts one if none is running)
 ```
 
 ## Requirements
@@ -19,17 +20,24 @@ pushnote-tray        # tray icon + settings window (on demand) + recording pill 
 
 ## How it runs
 
-- **Socket:** `$PUSHNOTE_RUNTIME_DIR/pushnote.sock`, else `$XDG_RUNTIME_DIR/pushnote.sock`,
-  else `/tmp/pushnote-<uid>/pushnote.sock` — the same lookup as the daemon's `paths.py`.
-  Requests are the daemon's JSON-lines protocol: `status`, `config.get`, `config.set`,
-  `retry`, one connection each, 2 s timeout.
+- **Socket to the daemon:** `$PUSHNOTE_RUNTIME_DIR/pushnote.sock`, else
+  `$XDG_RUNTIME_DIR/pushnote.sock`, else `/tmp/pushnote-<uid>/pushnote.sock` — the same lookup
+  as the daemon's `paths.py`. Requests are the daemon's JSON-lines protocol: `status`,
+  `config.get`, `config.set`, `retry`, one connection each, 2 s timeout.
+- **One tray per session:** it listens on `pushnote-tray.sock` in that same runtime directory.
+  A second launch (from the desktop entry, or `pushnote-tray --settings`) sends `settings` to
+  the running tray and exits 0; the running tray opens its Settings window (or brings it
+  forward, keeping unsaved edits). `quit` is accepted on the same socket too. A stale socket
+  left by a crash is replaced on the next start. Fixture runs (`PUSHNOTE_TRAY_FIXTURE`) never
+  touch the session socket.
 - **Tray:** started automatically. It does not open a window until you ask for Settings.
-- **Worker thread:** one background thread owns every socket call: a `status` poll every
+- **Window icon:** the pushnote mark is set with `rune::set_app_icon`, so the Settings window
+  carries it in the title bar and window switcher (`_NET_WM_ICON` on X11).
+- **Background thread:** one thread owns every daemon socket call: a `status` poll every
   400 ms, plus jobs from the tray and the window (`config.get`, `config.set`, `retry`). The
   UI thread never waits on the daemon.
 - **Exit:** "Quit tray" in the tray menu. Closing the Settings window only hides it. Stopping
-  with SIGTERM is fine too (systemd). Run one tray per session: a second one adds a second
-  tray icon.
+  with SIGTERM is fine too (systemd).
 
 ### systemd user service (hint)
 
@@ -51,26 +59,42 @@ RestartSec=2
 WantedBy=graphical-session.target
 ```
 
-Put the release binary at `~/.local/bin/pushnote-tray` (`install -Dm755
-target/release/pushnote-tray ~/.local/bin/pushnote-tray`), then
+Put the release binary at `~/.local/bin/pushnote-tray`, then
 `systemctl --user daemon-reload && systemctl --user enable --now pushnote-tray`.
 
-## Tray menu and icon
+## The mark and the tray icon
 
-- Icon: freedesktop name `audio-input-microphone-symbolic` (drawn in the panel's own colour),
-  switching to `media-record-symbolic` while recording. A hand-drawn 22 px + 44 px pixel
-  microphone is supplied as the fallback (and is the macOS template image).
+The pushnote mark is a rounded **note tile** in warm charcoal — one tighter corner like a page —
+holding three amber **voice bars**. Recording swaps the bars for one lit **dot** (with a halo and
+ring). It is the same mark everywhere: the app icon, the tray icon, and the preview card's tally
+dot/amber palette.
+
+- Icon sources and renders: `packaging/icons/` (see below). `packaging/icons/generate.py`
+  draws all of them from one 24-unit geometry (SVG and PNG share it).
+- Tray icon in idle: freedesktop name `pushnote-symbolic`; while recording:
+  `pushnote-recording-symbolic`. When the icons are installed (`hicolor/scalable/apps/`), KDE
+  draws them in the panel's own colour.
+- Without the installed icons the host falls back to the pixmaps embedded in the binary
+  (`packaging/icons/tray/*.png`, 44 px + 22 px): the coloured tile with amber bars (idle) or
+  with the lit amber dot (recording) — readable on dark and light panels alike.
+- The worker swaps both (`Tray::set_icon_name` + `Tray::set_icon`) when the status changes;
+  the pixmaps ride along so either path shows the recording variant.
 - Tooltip: `Pushnote — Idle`, `Pushnote — Recording…`, `Pushnote — Daemon not running`, with
   `· 2 notes queued · 1 failed` appended when the outbox is not empty.
-- Menu (rebuilt whenever the status changes, and again when the menu is about to open):
-  - `Pushnote — Idle` (status line, disabled), plus `2 notes queued · 1 failed` (disabled) when
-    there is a queue
-  - separator
-  - `Settings…` — opens the Settings window (or brings it forward, keeping unsaved edits)
-  - `Retry queued notes` — `{"cmd":"retry"}`; errors are logged to stderr
-  - separator
-  - `Quit tray`
-- Left click on the icon is the same as `Settings…`.
+
+### Menu
+
+Rebuilt whenever the status changes, and again when the menu is about to open:
+
+- `Pushnote — Idle` (status line, disabled), plus `2 notes queued · 1 failed` (disabled) when
+  there is a queue
+- separator
+- `Settings…` — opens the Settings window (or brings it forward, keeping unsaved edits)
+- `Retry queued notes` — `{"cmd":"retry"}`; errors are logged to stderr
+- separator
+- `Quit tray`
+
+Left click on the icon is the same as `Settings…`.
 
 Status lines: `Idle`, `Recording…`, `Transcribing…`, `Reviewing…`, `Saving…`,
 `Daemon not running` (no socket, timeout, or a bad reply).
@@ -85,8 +109,8 @@ takes keyboard focus (verified live: X input focus is unchanged when it appears)
 
 Shown by the worker when `status.state == "recording"`, hidden on any other state or when the
 daemon stops answering. The clock starts when the tray first sees `recording` and ticks once
-a second through `OverlayHandle::update`. Hide/show needs no different setup; it is prewarmed
-and plays a small rise-and-fade on show.
+a second through `OverlayHandle::update`. It is prewarmed and plays a small rise-and-fade on
+show.
 
 ## Settings window
 
@@ -99,50 +123,95 @@ scrolls). Dark warm-charcoal theme shared with the preview card (`src/theme.rs`)
   daemon's version, the config path (`~/.config/pushnote/config.toml`) and
   `Ctrl+S saves · Esc closes`.
 - **Footer:** status line (`Unsaved changes`, `Saving…`, `Saved`, an error, or
-  `2 fields need a fix before saving.`) and `Reload`, `Close`, `Save`.
-- **Notes apps:** default-app pills (`meta.sinks`); per-app card with an on/off switch, a
-  `Default` badge on the current default, and fields — Notecraft (Notebook, Section,
-  Notebooks folder, Page format: CMGFM / HTML / Notebook default), Anchor (Server URL,
-  Token file, Tag, Request timeout), Markdown (Daily notes folder). Fields of a switched-off
-  app are dimmed and read-only. The default app's switch is locked on; picking a switched-off
-  app as default turns it on. At least one app is therefore always enabled, and the daemon's
-  "default must be enabled" rule can't be broken from here.
-- **Audio:** microphone pills from `meta.audio_sources` (plus the current id when it isn't
-  listed) and a free-text device id field; speech threshold; silence hold (ms); max length
-  (s); startup skip (s); keep recordings.
-- **Speech to text:** model pills from `meta.stt_models` (plus current) with a free-text
-  field; device pills (CUDA / CPU); precision pills from `meta.stt_compute_types`; language
-  (code).
-- **Preview & outbox:** preview mode pills (`overlay`, `auto`, `kdialog`, `none`); overlay
-  program; auto-save after (s); outbox check every (s); retry delays (comma-separated
-  seconds).
-- **Save** (or `Ctrl+S`) validates every field locally with messages matching the daemon's
-  rules (integers/floats and ranges, non-empty strings, `http(s)://` URL, language code,
-  backoff list), then sends the **full config object**: it starts from the config the daemon
-  returned and overwrites only the fields the form owns, so unknown sections, extra sink
-  blocks and JSON types of untouched fields survive. On `ok` the form is rebuilt from the
-  returned effective config and the footer says `Saved`; on `{"ok":false,"error":…}` or a
-  socket error the message appears in the footer and in the banner, and edits are kept.
-- **Reload** re-reads `config.get`, discarding edits. **Close** / `Esc` / `Ctrl+W` hides the
-  window; the next open from the tray reloads from the daemon (if the window is already open,
-  the tray click just brings it forward).
-- **Before a config is loaded:** a centered card shows `Loading settings…`, or
-  `Can't load settings` with the reason (e.g. `daemon not running (no socket at …)`) and a
-  `Try again` button. A failed reload while a config is already shown keeps the draft and
-  shows an error banner with its own `Try again`.
+  `One field needs a fix before saving.`) and `Reload`, `Close`, `Save`.
+
+### Notes apps
+
+Driven by the daemon's schema and the configured instances — nothing about the app types is
+hard-coded:
+
+- **One card per entry of `config.sinks`, in order.** Each card has:
+  - an editable **name** (the instance's `label`), with the app type's label as a small tag
+    (`NOTECRAFT`) and its `description` beside it, right under the name row;
+  - a **Default** badge on the default app; every other card has a **Make default** button
+    (making an app default turns it on);
+  - the **enabled** switch (the default app's switch is locked on);
+  - **Remove** — removing the default hands the default to the first enabled app left (or the
+    first app at all, switched on);
+  - the fields of its type, rendered from `meta.sink_types[type].fields`: `text` and `number`
+    as single-line inputs, `bool` as a switch, `choice` as option pills (option values may be
+    `""`). `hint` (when present) sits under the label; disabled apps dim and lock their
+    fields; an app whose type the daemon no longer offers keeps its card, says so, and is
+    saved back untouched.
+- **+ Add notes app** (top right, always in view) opens the **type chooser**: a card over the
+  window listing `meta.sink_types` with each type's label and description. Picking one adds an
+  instance to the draft: id = the type id, or `type-2`, `type-3`, … when taken; name = the
+  type's label; enabled; every field starts at the schema's `default`. If the list was empty the
+  new app also becomes the default. Esc, **Cancel** or a click on the scrim closes the chooser.
+  New apps are appended to the list; scroll the pane to reach them.
+- **Save** validates: name non-empty; per type, required text fields non-empty, numbers are
+  numbers, choices are one of their options; at least one app; a default that is on. Errors
+  show inline (red border + message in the row's text column) and in the footer
+  (`One field needs a fix before saving.`); nothing is sent while anything fails. A draft with
+  no apps at all shows "No notes apps yet" and Save reports `Add at least one notes app.`
+- **What is sent:** the full config object rebuilt from the loaded one — `audio`, `stt`,
+  `preview`, `outbox` with your edits here, `sink` = default instance id, `sinks` = one object
+  per instance with `type`, `label`, `enabled` and its field values. Unknown sections, unknown
+  keys inside an existing app, and unknown app types survive untouched. `enabled_sinks` is
+  never sent. (Configs from older daemons that still use `enabled_sinks` and type-less blocks
+  load fine: the type defaults to the id and enablement is read from the old list; the next
+  save writes the new shape.)
+
+### Audio
+
+Microphone pills from `meta.audio_sources` (plus the current id when it isn't listed) and a
+free-text device id field; speech threshold; silence hold (ms); max length (s); startup skip
+(s); keep recordings.
+
+### Speech to text
+
+Model pills from `meta.stt_models` (plus current) with a free-text field; device pills (CUDA /
+CPU); precision pills from `meta.stt_compute_types`; language (code).
+
+### Preview & outbox
+
+Preview mode pills (`overlay`, `auto`, `kdialog`, `none`); overlay program; auto-save after
+(s); outbox check every (s); retry delays (comma-separated seconds).
+
+### Save / Reload / Close
+
+**Save** (or `Ctrl+S`) sends the full config with `config.set`. On `ok` the form is rebuilt from
+the returned effective config and the footer says `Saved`; on `{"ok":false,"error":…}` or a
+socket error the message appears in the footer and in a banner, and edits are kept. **Reload**
+re-reads `config.get`, discarding edits. **Close** / `Esc` / `Ctrl+W` hides the window; the next
+open from the tray reloads from the daemon (if the window is already open, the tray click just
+brings it forward). Before a config is loaded a centered card shows `Loading settings…`, or
+`Can't load settings` with the reason and a `Try again` button.
 
 Rune has no dropdown or checkbox widgets in the core crate, so the panel is built from plain
 elements: option pills (`role="radiogroup"` / `"radio"`, Tab-focusable, Enter/Space picks),
 animating switches (`role="switch"`), single-line text fields, and pill buttons — all with
 role/label/checked state for the accessibility tree.
 
+## Install hints
+
+```sh
+# binary
+install -Dm755 target/release/pushnote-tray ~/.local/bin/pushnote-tray
+# icons (hicolor layout): app icon + the two symbolic tray glyphs + PNG renders
+cp -r packaging/icons/hicolor ~/.local/share/icons/
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # or kbuildsycoca5
+# desktop entry (launcher → Settings; starts the tray if needed, otherwise hands over)
+install -Dm644 packaging/pushnote.desktop ~/.local/share/applications/pushnote.desktop
+```
+
 ## Dev and test hooks
 
-- `PUSHNOTE_TRAY_OPEN=1` — open the Settings window at launch (also a quick way to reach it
-  without a tray host).
+- `PUSHNOTE_TRAY_OPEN=1` — open the Settings window at launch (same as `--settings` for a first
+  instance).
 - `PUSHNOTE_TRAY_FIXTURE=/path/to/fixture.json` — static mode for screenshots: no socket, no
-  tray, no worker; the window opens at launch with canned data and the pill shows if the
-  fixture says `recording`. `--scene NAME` applies a review state on top.
+  tray, no control socket, no worker; the window opens at launch with canned data and the pill
+  shows if the fixture says `recording`. `--scene NAME` applies a review state on top.
 
   ```json
   {"status": {"reachable": true, "state": "idle", "pending": 0, "failed": 0},
@@ -150,17 +219,22 @@ role/label/checked state for the accessibility tree.
    "pane": "apps"}
   ```
 
-  Scenes: `apps`, `audio`, `stt`, `preview`, `dirty`, `saved`, `invalid`, `offline`,
-  `error`, `loading`.
+  The fixture's `config` is the new shape (instances under `sinks` with `type`/`label`/`enabled`)
+  and its `meta` carries `sink_types`. Scenes: `apps`, `five` (Command + Webhook filled),
+  `plugin` (a `myapp` plugin type), `add` (chooser open), `missing` (required URL error),
+  `default-anchor`, `removed` (default handover), `empty` (no apps), `audio`, `stt`,
+  `preview`, `dirty`, `saved`, `invalid`, `offline`, `error`, `loading`. The `five`, `plugin`
+  and `missing` scenes move the new cards to the top so one snapshot shows them.
 
 ```sh
 # snapshots (debug build: the tooling CLI is debug-only)
 PUSHNOTE_TRAY_FIXTURE=/tmp/fixture.json ./target/debug/pushnote-tray \
-    --window settings --scene audio --snap /tmp/settings-audio.png          # 1640x1440 (2x)
+    --window settings --scene five --snap /tmp/settings-five.png        # 1640x1440 (2x)
 PUSHNOTE_TRAY_FIXTURE=/tmp/fixture-recording.json ./target/debug/pushnote-tray \
-    --window pushnote-recording --snap /tmp/pill.png                        # 760x192 (2x)
+    --window pushnote-recording --snap /tmp/pill.png                    # 760x192 (2x)
 
-cargo test    # config build/validate, draft cycling, status/menu text, tray icon, save flow
+cargo test    # config build/validate, app add/remove/default rules, schema parsing, save flow, icons
+python3 packaging/icons/generate.py   # redraw every icon and preview
 ```
 
 ## Notes

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use rune::tok::motion;
-use rune::{col, el, row, text, text_input, Color, Cursor, El, SelectionStyle, TextEdit, Tx};
+use rune::{Align, Color, Cursor, El, SelectionStyle, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::theme as t;
 use crate::State;
@@ -268,6 +268,10 @@ pub fn pills(
     group
 }
 
+/// Height of every single-line text field in the settings window: the same as the footer's
+/// buttons, so a row of fields and buttons lines up.
+pub const FIELD_HEIGHT: f32 = 34.0;
+
 /// How a text field looks and behaves.
 pub struct FieldOpts {
     placeholder: &'static str,
@@ -311,8 +315,8 @@ impl FieldOpts {
 
 /// A single-line text field bound to one draft field.
 pub fn text_field<F>(
-    key: &'static str,
-    label: &'static str,
+    key: impl rune::IntoMemoKey,
+    label: impl Into<String>,
     edit: &TextEdit,
     accessor: F,
     opts: FieldOpts,
@@ -320,44 +324,54 @@ pub fn text_field<F>(
 where
     F: for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static,
 {
+    field_with(key, label, edit, opts, |field| field.on_edit(accessor))
+}
+
+/// Like [`text_field`], for a field that may leave the draft while it is still mounted (the
+/// dynamic fields of a notes app); its events are dropped instead of panicking.
+pub fn text_field_opt<F>(
+    key: impl rune::IntoMemoKey,
+    label: impl Into<String>,
+    edit: &TextEdit,
+    accessor: F,
+    opts: FieldOpts,
+) -> El
+where
+    F: for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static,
+{
+    field_with(key, label, edit, opts, |field| field.on_edit_opt(accessor))
+}
+
+fn field_with(
+    key: impl rune::IntoMemoKey,
+    label: impl Into<String>,
+    edit: &TextEdit,
+    opts: FieldOpts,
+    bind: impl FnOnce(El) -> El,
+) -> El {
     let style = if opts.mono { t::INPUT_MONO } else { t::INPUT };
-    let mut field = text_input(edit, style)
+    let field = text_input(edit, style)
         .key(key)
         .label(label)
         .single_line()
-        .h(32.0)
-        .px(9.0)
+        .h(FIELD_HEIGHT)
+        .px(10.0)
+        // The field is taller than its 17 pt line, so centre the line (and caret, selection,
+        // placeholder and hit-testing with it) instead of letting it hug the top edge.
+        .align_y(Align::Center)
         .radius(8.0)
         .w(opts.width)
-        .fill(if opts.error {
-            t::error_fill()
-        } else {
-            t::input_fill()
-        })
-        .border(
-            1.0,
-            if opts.error {
-                t::error_edge()
-            } else {
-                t::input_edge()
-            },
-        )
-        .color(if opts.disabled {
-            t::ink_muted()
-        } else {
-            t::ink()
-        })
+        .fill(if opts.error { t::error_fill() } else { t::input_fill() })
+        .border(1.0, if opts.error { t::error_edge() } else { t::input_edge() })
+        .color(if opts.disabled { t::ink_muted() } else { t::ink() })
         .placeholder(opts.placeholder, t::ink_faint())
         .caret_color(t::amber())
         .selection_style(SelectionStyle::new(t::amber().alpha(0.33)))
         .focus_ring(2.0, 0.0, t::amber().alpha(0.55))
         .focus_ring_radius(10.0)
-        .on_edit(accessor)
         .on_input_change(|s: &mut State, _tx: &mut Tx| s.edited());
-    if opts.disabled {
-        field = field.disabled(true);
-    }
-    field
+    let field = bind(field);
+    if opts.disabled { field.disabled(true) } else { field }
 }
 
 /// The amber primary button (Save). Disabled when there is nothing to save.
@@ -391,6 +405,33 @@ pub fn primary_button(
     } else {
         button.disabled(true).opacity(0.32)
     }
+}
+
+/// A small quiet text button for card headers ("Make default", "Remove").
+pub fn ghost_small_button(
+    key: impl rune::IntoMemoKey,
+    label: &'static str,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .h(26.0)
+        .px(10.0)
+        .radius(8.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .border(1.0, t::ghost_edge())
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .hover_fill(t::ghost_fill_hover())
+        .hover_border(t::ghost_edge_hover())
+        .press_fill(t::ghost_fill_press())
+        .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
+        .focus_ring_radius(10.0)
+        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+        .child(text(label).font(t::SMALL_BUTTON).color(t::ink_soft()))
 }
 
 /// An outlined quiet button (Close, Reload, Try again).
