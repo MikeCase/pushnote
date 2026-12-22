@@ -107,9 +107,26 @@ with a cheap regex.
 - **Engine:** `faster-whisper` (CTranslate2) on CUDA, `float16`, model
   `large-v3-turbo` (fallback `distil-large-v3` or CPU `small` if CUDA misbehaves).
   The model stays loaded in the daemon — cold load is the only slow part.
-- **Audio path:** capture 16 kHz mono s16le from the configured PipeWire source
-  via `parec`/`pw-record` subprocess (or PortAudio). Buffer in memory to a
-  temp WAV in `$XDG_RUNTIME_DIR/pushnote/`.
+- **Audio path:** capture 16 kHz mono s16 from the configured PipeWire source
+  via `pw-record` (verified in M0 — see below). Buffer in memory to a temp WAV
+  in `$XDG_RUNTIME_DIR/pushnote/`.
+- **M0 findings (spike on the dev desktop, `spikes/m0/spike.py`):**
+  - `pw-record --format s16 --channels 1 --rate 16000 --target <source>` works;
+    `parec` on this PipeWire setup returned only near-silence (no voice even at
+    48 kHz), so the daemon should use `pw-record`, not `parec`.
+  - `pw-record` emits a single large click at stream start (peak near full
+    scale) — ignore the first ~0.5 s, and don't use raw RMS > threshold alone
+    for speech detection without skipping it.
+  - The USB headset mic is quiet: conversational speech sits around rms
+    ~0.01–0.02 full-scale (peaks ~0.1), with background noise ~0.001. Peak
+    normalize (DC-remove → scale to 0.9) before STT/VAD; raw level is too low
+    for reliable VAD.
+  - Latency on the RTX 4060: `large-v3-turbo` float16 loads in ~1.7 s (kept
+    warm in the daemon); transcribing a 2.6 s clip took ~0.5 s (RTF ~0.2).
+    Well inside the target.
+  - faster-whisper 1.2.1 + PyAV 19.1 fails in `decode_audio` (`metadata_errors`
+    kwarg removed) — decode WAV with stdlib `wave` + numpy and pass the float32
+    array to `transcribe()` (also avoids a PyAV dependency at runtime).
 - **VAD:** Silero VAD (bundled with faster-whisper) to trim leading/trailing
   silence and to reject empty clips ("silence → discard, no preview").
   This also kills Whisper's habit of hallucinating "Thank you." on silence.
@@ -343,9 +360,9 @@ URL. Optional later: tag captures `voice` so they're filterable.
 
 ## 11. Build plan
 
-- **M0 — spike (½ day):** capture 10 s from the headset with `parec`, transcribe
-  with faster-whisper on CUDA, print text. Confirms the only real unknown:
-  latency and accuracy on this mic.
+- **M0 — spike (done):** capture from the headset with `pw-record`, transcribe
+  with faster-whisper on CUDA, print text. Findings in §5 (pw-record not parec,
+  quiet mic needs normalization, ~0.5 s transcription).
 - **M1 — usable (1–2 days):** daemon + unix socket + KDE hotkey + recording
   indicator + preview overlay + markdown-folder sink + context snapshot
   (window title, terminal cwd, git repo/branch). Daily bullets work end-to-end.
