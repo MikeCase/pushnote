@@ -206,7 +206,9 @@ class MyAppSink:
 Field types are `text`, `number`, `bool`, and `choice`
 (`options: [{"value": "...", "label": "..."}]`). A broken plugin is logged and
 ignored; `pushnote doctor` lists loaded plugin types. See
-`examples/plugins/example_sink.py`.
+[`docs/plugins.md`](docs/plugins.md) for the full plugin API guide and
+[`examples/plugins/example_sink.py`](examples/plugins/example_sink.py) for a
+working plugin.
 
 ## Outbox and retries
 
@@ -346,4 +348,6 @@ cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
   `pushnote-tray` (tray, settings window, recording pill); see
   `overlay/README.md` and `overlay/TRAY.md`.
 - `spikes/` — M0 STT spike and M3 Anchor smoke script.
+- `docs/plugins.md` — guide to writing a sink plugin.
+- `examples/plugins/` — working example plugin.
 - `DESIGN.md` — design doc, decisions and protocol notes.
