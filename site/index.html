@@ -188,8 +188,8 @@
         </div>
         <div class="split__body why__body">
           <p class="lead">
-            You're debugging, or halfway through a sentence in a design doc, and something
-            occurs to you. <em>Check the reconnect backoff.</em> By the time you've switched
+            You're debugging, or halfway through a sentence in a design doc, and a thought
+            arrives: <em>“Check the reconnect backoff.”</em> By the time you've switched
             windows, found today's note and typed it, the thought is either gone or out of context.
           </p>
           <p>
@@ -330,8 +330,8 @@
           <p class="eyebrow"><span class="eyebrow__num">04</span> Notes apps</p>
           <h2>Works with the notes apps you already have.</h2>
           <p class="lead lead--sm">
-            A sink is one place notes can go. Pushnote ships five types and loads Python
-            plugins as more; every enabled app shows up in the overlay's destination picker.
+            A sink is one place notes can go. Pushnote ships five types and can load more as
+            Python plugins; every enabled app shows up in the overlay's destination picker.
           </p>
         </div>
 
@@ -372,7 +372,7 @@
               <span class="sink-card__tag">built in</span>
             </header>
             <h3>Command</h3>
-            <p>Runs your executable with the note JSON on stdin. Exit 0 means saved. The escape hatch for anything with a CLI — Google Keep through <code class="inline">gkeepapi</code>, a shell one-liner, whatever.</p>
+            <p>Runs your executable with the note JSON on stdin (no shell). Exit 0 means saved. The escape hatch for anything with a CLI — Google Keep through <code class="inline">gkeepapi</code>, a small script, whatever.</p>
             <footer class="sink-card__foot"><span>Fields</span> <code>command · timeout_s</code></footer>
           </article>
 
@@ -423,7 +423,7 @@
 
           <div class="feature">
             <h3>The tray icon is the daemon's state</h3>
-            <p>Idle shows the amber voice bars in a note frame; recording swaps them for a single dot. The menu opens Settings, retries queued notes and quits; the tooltip carries the state and outbox counts.</p>
+            <p>Idle is a charcoal note tile with an amber frame and voice bars; recording lights the whole tile amber with a single dot. The menu opens Settings, retries queued notes and quits; the tooltip carries the state and outbox counts.</p>
             <div class="tray-pair">
               <span class="tray-chip">
                 <img src="./assets/icons/tray-idle.png" width="22" height="22" alt="Pushnote tray icon, idle: an amber rounded note frame with three voice bars">
@@ -438,7 +438,7 @@
 
           <div class="feature">
             <h3>Settings edits the live config</h3>
-            <p>Notes apps and their fields, audio source and speech thresholds, speech-to-text model, device and language, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
+            <p>Notes apps and their fields, audio source and speech threshold (with a slider), the recordings folder, speech-to-text model (with download) and device, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
           </div>
         </div>
 
@@ -487,7 +487,7 @@
           <dl class="ledger">
             <div class="ledger__row">
               <dt>Audio</dt>
-              <dd>Captured from PipeWire, transcribed on the same machine, and the temp WAV is deleted after a save. Set <code class="inline">keep_audio = true</code> if you want it kept.</dd>
+              <dd>Captured from PipeWire, transcribed on the same machine, and the temp WAV is deleted after a save. Set <code class="inline">keep_audio = true</code> and it moves to <code class="inline">~/.local/share/pushnote/audio</code> instead.</dd>
             </div>
             <div class="ledger__row">
               <dt>Transcripts</dt>
@@ -499,7 +499,7 @@
             </div>
             <div class="ledger__row">
               <dt>Network</dt>
-              <dd>The single outbound request is to an Anchor URL you configure. Webhooks only fire for a note you send to a webhook. Nothing phones home.</dd>
+              <dd>Outbound requests happen only for a note you send to a network sink — Anchor, Webhook, or a plugin that calls out. Nothing phones home.</dd>
             </div>
           </dl>
         </div>
@@ -596,7 +596,7 @@ systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre
               <span class="step-block__num">04</span>
               <div>
                 <h3>Icons and launcher entry</h3>
-                <p>The mark, the symbolic tray glyphs, and a desktop entry whose launcher opens Settings. A second launch hands over to the running tray, so there is only one per session.</p>
+                <p>The app mark, the colourful tray glyphs, and a desktop entry whose launcher opens Settings. A second launch hands over to the running tray, so there is only one per session.</p>
               </div>
             </div>
             <div class="code">
