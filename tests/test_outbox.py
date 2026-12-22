@@ -83,6 +83,20 @@ def test_payload_audio_path_roundtrip_and_old_rows_without_key():
     restored = deserialize_note(old_payload)
     assert restored.id == "old-1"
     assert restored.audio_path is None
+    assert restored.context.url == ""
+    assert restored.context.selection == ""
+
+
+def test_payload_url_and_selection_roundtrip():
+    note = make_note()
+    note.context.url = "https://example.com/page"
+    note.context.selection = "hello\nworld"
+    restored = deserialize_note(serialize_note(note))
+    assert restored.context.url == "https://example.com/page"
+    assert restored.context.selection == "hello\nworld"
+    data = json.loads(serialize_note(note))
+    assert data["context"]["url"] == "https://example.com/page"
+    assert data["context"]["selection"] == "hello\nworld"
 
 
 def test_deserialize_rejects_bad_payloads():

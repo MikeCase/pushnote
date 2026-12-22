@@ -2,11 +2,10 @@
 # Pushnote per-user installer / uninstaller.
 #
 # Works from a local checkout (./scripts/install.sh) or standalone:
-#   curl -fsSL https://raw.githubusercontent.com/<repo>/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/MikeCase/pushnote/main/scripts/install.sh | sh
 #
 # The standalone path downloads the latest GitHub Release asset
-# pushnote-linux-x86_64.tar.gz.  TODO: replace DEFAULT_REPO with the real
-# GitHub org/repo before public release (same placeholder as the website).
+# pushnote-linux-x86_64.tar.gz.
 #
 # Syntax stays POSIX-sh compatible so `curl ... | sh` also works; pipefail is
 # enabled when running under bash.
@@ -15,7 +14,7 @@ if [ -n "${BASH_VERSION:-}" ]; then
     set -o pipefail
 fi
 
-DEFAULT_REPO="your-org/pushnote" # TODO: replace with the real GitHub repo
+DEFAULT_REPO="MikeCase/pushnote"
 ASSET_NAME="pushnote-linux-x86_64.tar.gz"
 MIN_PYTHON="3.12"
 

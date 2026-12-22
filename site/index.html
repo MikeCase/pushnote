@@ -1,12 +1,8 @@
 <!doctype html>
 <!--
   Pushnote landing page — static HTML/CSS/JS, no build step.
-
-  PLACEHOLDER: every repository link and the clone command use the base URL
-  https://github.com/your-org/pushnote (also the "your-org/pushnote" path used in
-  links). Replace "your-org/pushnote" with the real owner/repo before publishing.
-  Open Graph tags are intentionally minimal: add og:url / og:image once the real
-  Pages URL is known.
+  Repository links point at https://github.com/MikeCase/pushnote; deployed at
+  https://mikecase.github.io/pushnote/ (GitHub Pages, see .github/workflows/pages.yml).
 -->
 <html lang="en">
 <head>
@@ -19,6 +15,9 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="Pushnote — say the note, it lands in your notes app">
   <meta property="og:description" content="A push-to-talk scratchpad for Linux: local transcription, a small editable preview card, and a dated bullet in the notes app you already use.">
+  <meta property="og:url" content="https://mikecase.github.io/pushnote/">
+  <meta property="og:image" content="https://mikecase.github.io/pushnote/assets/icons/pushnote-256.png">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="./assets/icons/pushnote.svg" type="image/svg+xml">
   <link rel="icon" href="./assets/icons/pushnote-32.png" type="image/png" sizes="32x32">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -44,7 +43,7 @@
         <a href="#install">Install</a>
       </nav>
       <div class="nav__right">
-        <a class="nav__ghost" href="https://github.com/your-org/pushnote">GitHub <span aria-hidden="true">↗</span></a>
+        <a class="nav__ghost" href="https://github.com/MikeCase/pushnote">GitHub <span aria-hidden="true">↗</span></a>
       </div>
     </div>
   </header>
@@ -72,7 +71,7 @@
 
           <div class="hero__cta">
             <a class="btn btn--primary" href="#install">Install Pushnote</a>
-            <a class="btn btn--ghost" href="https://github.com/your-org/pushnote">View on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="btn btn--ghost" href="https://github.com/MikeCase/pushnote">View on GitHub <span aria-hidden="true">↗</span></a>
           </div>
 
           <ul class="hero__meta">
@@ -298,6 +297,14 @@
               <dd>The open filename from the window title, with the repo taken from the process cwd.</dd>
             </div>
             <div class="sources__row">
+              <dt>selection</dt>
+              <dd>Whatever text is selected in the focused window at hotkey time (mouse or keyboard, from X11 PRIMARY) — a chip in the card and a blockquote under the bullet.</dd>
+            </div>
+            <div class="sources__row">
+              <dt>browser url</dt>
+              <dd>The active tab's URL, reported by a small companion extension to a loopback bridge (<code class="inline">127.0.0.1:3947</code>); only when the active window is a browser.</dd>
+            </div>
+            <div class="sources__row">
               <dt>glossary</dt>
               <dd>An optional <code class="inline">.pushnote.toml</code> at the repo root biases transcription towards your names and identifiers: <code class="inline inline--wrap">terms = ["cobra-fang", "kwriteconfig5"]</code>.</dd>
             </div>
@@ -314,10 +321,11 @@
                 <span class="note-mock__time">14:32</span> — Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.
               </p>
               <p class="note-mock__meta">
-                <span class="k">pushnote</span> · <span class="k">repo</span> <span class="v">pushnote</span> · <span class="k">branch</span> <span class="v">main</span> · <span class="k">file</span> <span class="v">client.py</span> · <span class="k">app</span> <span class="v">Code</span>
+                <span class="k">pushnote</span> · <span class="k">repo</span> <span class="v">pushnote</span> · <span class="k">branch</span> <span class="v">main</span> · <span class="k">file</span> <span class="v">client.py</span> · <span class="k">app</span> <span class="v">Code</span> · <span class="k">url</span> <span class="v">example.com/article</span>
               </p>
+              <p class="note-mock__meta"><span class="k">›</span> the selected text, if any</p>
             </div>
-            <figcaption class="caption">What lands in your daily note — the bullet and its context line. If a provider errors it contributes nothing; a note is never blocked on context.</figcaption>
+            <figcaption class="caption">What lands in your daily note — the bullet, its context line (with the browser URL when available) and the selected text, if any. If a provider errors it contributes nothing; a note is never blocked on context.</figcaption>
           </figure>
         </div>
       </div>
@@ -495,7 +503,7 @@
             </div>
             <div class="ledger__row">
               <dt>Context</dt>
-              <dd>App, window title, repo, branch, file and cwd are shown in the preview before anything is written to disk.</dd>
+              <dd>App, window title, repo, branch, file, cwd, selected text and browser URL are read only when you press the hotkey and shown in the preview before anything is written to disk.</dd>
             </div>
             <div class="ledger__row">
               <dt>Network</dt>
@@ -541,7 +549,7 @@
                 <button class="copy" type="button" data-copy>Copy</button>
               </div>
 <pre><code>curl -fsSL \
-  https://raw.githubusercontent.com/your-org/pushnote/main/scripts/install.sh \
+  https://raw.githubusercontent.com/MikeCase/pushnote/main/scripts/install.sh \
   | sh</code></pre>
             </div>
             <p class="caption caption--tight">From a checkout, run <code class="inline">./scripts/install.sh</code> instead. <code class="inline">--update</code> and <code class="inline">--uninstall</code> are supported; config, state and recordings are kept.</p>
@@ -565,7 +573,7 @@ sudo apt install ./pushnote_0.1.0_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre>
             </div>
-            <p class="caption caption--tight">Grab it from <a href="https://github.com/your-org/pushnote/releases/latest">Releases</a> (the page also carries the release tarball and checksums).</p>
+            <p class="caption caption--tight">Grab it from <a href="https://github.com/MikeCase/pushnote/releases/latest">Releases</a> (the page also carries the release tarball and checksums).</p>
           </div>
 
           <div class="step-block">
@@ -618,9 +626,9 @@ pushnote status</code></pre>
               outbox retries its failures like any built-in sink.
             </p>
             <p class="links-row">
-              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/docs/plugins.md">Plugin guide <span aria-hidden="true">↗</span></a>
-              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/examples/plugins/example_sink.py">Working example <span aria-hidden="true">↗</span></a>
-              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/DESIGN.md">Design notes <span aria-hidden="true">↗</span></a>
+              <a class="arrow-link" href="https://github.com/MikeCase/pushnote/blob/main/docs/plugins.md">Plugin guide <span aria-hidden="true">↗</span></a>
+              <a class="arrow-link" href="https://github.com/MikeCase/pushnote/blob/main/examples/plugins/example_sink.py">Working example <span aria-hidden="true">↗</span></a>
+              <a class="arrow-link" href="https://github.com/MikeCase/pushnote/blob/main/DESIGN.md">Design notes <span aria-hidden="true">↗</span></a>
             </p>
             <p class="caution">
               Plugins run inside the daemon with your user's privileges. There's no sandbox —
@@ -690,17 +698,17 @@ pushnote status</code></pre>
           <div>
             <h4>Read</h4>
             <ul>
-              <li><a href="https://github.com/your-org/pushnote/blob/main/README.md">README</a></li>
-              <li><a href="https://github.com/your-org/pushnote/blob/main/DESIGN.md">Design notes</a></li>
-              <li><a href="https://github.com/your-org/pushnote/blob/main/docs/plugins.md">Plugin guide</a></li>
-              <li><a href="https://github.com/your-org/pushnote/blob/main/examples/plugins/example_sink.py">Example plugin</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote/blob/main/README.md">README</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote/blob/main/DESIGN.md">Design notes</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote/blob/main/docs/plugins.md">Plugin guide</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote/blob/main/examples/plugins/example_sink.py">Example plugin</a></li>
             </ul>
           </div>
           <div>
             <h4>Code</h4>
             <ul>
-              <li><a href="https://github.com/your-org/pushnote">GitHub</a></li>
-              <li><a href="https://github.com/your-org/pushnote/issues">Issues</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote">GitHub</a></li>
+              <li><a href="https://github.com/MikeCase/pushnote/issues">Issues</a></li>
             </ul>
           </div>
           <div>

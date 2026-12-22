@@ -427,6 +427,24 @@ def test_factory_and_registry_list_notecraft(tmp_path):
     assert sink.page_format == "cmgfm"
 
 
+def test_render_html_bullet_includes_url_and_selection():
+    from pushnote.sinks.notecraft import render_html_bullet
+
+    note = Note(
+        id="html-sel",
+        created_at=datetime(2026, 12, 22, 14, 32),
+        text="note",
+        context=Context(
+            repo="pushnote",
+            url="https://example.com/page",
+            selection="a & b\nsecond",
+        ),
+    )
+    item = render_html_bullet(note)
+    assert "url <code>https://example.com/page</code>" in item
+    assert "<blockquote>a &amp; b<br>second</blockquote>" in item
+
+
 def test_constructor_defaults_and_home_expansion():
     sink = NotecraftSink({})
     assert sink.notebook == "Pushnote"

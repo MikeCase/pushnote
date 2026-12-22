@@ -114,6 +114,10 @@ def render_html_bullet(note: Note) -> str:
     meta = ""
     if chips:
         meta = "<br><span>pushnote · " + " · ".join(chips) + "</span>"
+    selection = (note.context.selection or "").strip() if note.context else ""
+    if selection:
+        quote = "<br>".join(html.escape(line) for line in selection.splitlines())
+        meta = f"{meta}<br><blockquote>{quote}</blockquote>"
 
     escaped_id = html.escape(note.id, quote=True)
     return (

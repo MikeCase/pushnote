@@ -12,9 +12,10 @@ The full design notes live in [DESIGN.md](DESIGN.md).
 
 ## How it works
 
-1. **Press `Meta+Alt+N`** (or whatever shortcut you bind to `pushnote toggle`).
-   A recording pill appears in the corner and a snapshot of the active window,
-   repo, branch and file is taken.
+1. **Press `Meta+Alt+N`** (the default; change it in the tray → **Settings →
+   Hotkey**). A recording pill appears near the top of the screen and a snapshot
+   of the active window, repo, branch, file, selected text and (with the
+   browser extension) page URL is taken.
 2. **Speak.** Recording auto-stops after 1.5 s of silence, or press the hotkey
    again. A hard cap (5 min) guards against a forgotten mic.
 3. **Local transcription** with `faster-whisper` (`large-v3-turbo` on CUDA,
@@ -36,8 +37,8 @@ and offers **Retry queued notes**.
 
 - Linux/X11 (tested on KDE Plasma 5.27; Wayland not tested)
 - PipeWire (`pw-record`, `pactl`) — capture uses `pw-record`, not `parec`
-- Python 3.12 + [uv](https://docs.astral.sh/uv/)
-- Rust 1.99.1 (only if you build the overlay/tray binaries; `overlay/rust-toolchain.toml` pins it)
+- Python 3.12 — provisioned by the installer via [uv](https://docs.astral.sh/uv/); the `.deb` bundles a relocatable venv and needs system `python3.12`
+- Rust 1.99.1 — only to build the overlay/tray from source; prebuilt binaries ship in GitHub Releases (`overlay/rust-toolchain.toml` pins the version)
 - `xprop`, `git`; optionally `kdialog` (fallback preview) and `gdbus` (toasts)
 - At least one notes backend (pick in Settings → Notes apps):
   - **Markdown / Obsidian folder** — nothing extra
@@ -48,44 +49,45 @@ and offers **Retry queued notes**.
 
 ## Install
 
+### One command (per-user, no sudo)
+
 ```sh
-git clone <your-repo-url> pushnote && cd pushnote
-
-# Python daemon + CLI
-uv venv
-uv pip install -e .
-mkdir -p ~/.local/bin
-ln -sf "$PWD/.venv/bin/pushnote" ~/.local/bin/pushnote
-
-# Overlay + tray (Rune, release build; ~1–2 min the first time)
-cd overlay
-cargo build --release
-install -Dm755 target/release/pushnote-overlay ~/.local/bin/pushnote-overlay
-install -Dm755 target/release/pushnote-tray    ~/.local/bin/pushnote-tray
-cd ..
-
-# systemd user services
-mkdir -p ~/.config/systemd/user
-cp packaging/pushnote.service packaging/pushnote-tray.service ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now pushnote.service pushnote-tray.service
-
-# Icons + desktop entry (launcher entry opens Settings)
-mkdir -p ~/.local/share/icons ~/.local/share/applications
-cp -r overlay/packaging/icons/hicolor ~/.local/share/icons/
-install -Dm644 overlay/packaging/pushnote.desktop ~/.local/share/applications/pushnote.desktop
-gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
-kbuildsycoca5 --noincremental 2>/dev/null || true
+curl -fsSL https://raw.githubusercontent.com/MikeCase/pushnote/main/scripts/install.sh | sh
 ```
 
-Bind the hotkey: **System Settings → Shortcuts → Custom → New → Command**,
-Command `pushnote toggle` (or the full path `~/.local/bin/pushnote toggle`),
-trigger `Meta+Alt+N`.
+Downloads the latest GitHub Release (prebuilt `pushnote-overlay` + `pushnote-tray`,
+no Rust needed), creates an isolated Python venv under `~/.local/share/pushnote/venv`,
+installs the `pushnote` CLI into `~/.local/bin`, adds the systemd user units, icons
+and desktop entry, starts the services and runs `pushnote doctor`.
+
+From a checkout, run `./scripts/install.sh` (it builds the overlay/tray with
+Cargo if prebuilt binaries aren't available). `--update` reinstalls over the
+existing installation; `--uninstall` removes the app while keeping config,
+state and recordings (`--purge` removes those too).
+
+### Or the .deb (Pop!_OS / Ubuntu / Debian)
+
+Download `pushnote_<version>_amd64.deb` from
+[Releases](https://github.com/MikeCase/pushnote/releases/latest) and:
+
+```sh
+sudo apt install ./pushnote_0.1.0_amd64.deb
+systemctl --user daemon-reload
+systemctl --user enable --now pushnote.service pushnote-tray.service
+```
+
+The `.deb` installs `/usr/bin/pushnote`, `pushnote-overlay`, `pushnote-tray`,
+the venv in `/opt/pushnote/venv`, icons, a desktop entry and user units in
+`/usr/lib/systemd/user`. Config, state and recordings stay per-user.
+
+### Set your hotkey and notes apps
+
+Open the tray icon → **Settings**. Under **Hotkey**, click **Record shortcut**
+and press your chord (default `Meta+Alt+N`, e.g. `Ctrl+Alt+N`). The tray grabs
+the global shortcut itself over X11 — no KDE custom shortcut needed. Under
+**Notes apps**, add the apps you use (see below).
 
 Check the install with `pushnote doctor` and `pushnote status`.
-
-> `pushnote` must be on the PATH used by KDE's shortcut runner; if it isn't,
-> put `~/.local/bin/pushnote toggle` in the shortcut command.
 
 ### Notes apps setup
 
@@ -113,7 +115,7 @@ path.)
 
 | Where | Keys / controls |
 |---|---|
-| Anywhere | `Meta+Alt+N` — start recording; while recording: stop; while transcribing/previewing: cancel |
+| Anywhere | `Meta+Alt+N` (configurable in Settings → Hotkey) — start recording; while recording: stop; while transcribing/previewing: cancel |
 | Preview card | `Enter` save · `Esc` discard · `Ctrl+R` re-record · `Shift+Enter` newline · `Ctrl+D` or click the destination pill to cycle apps |
 | Tray | `Pushnote — Idle / Recording…` status, **Settings…**, **Retry queued notes**, **Quit tray** |
 | Settings | `Ctrl+S` save · `Esc` close · **Reload** reloads from the daemon |
@@ -135,13 +137,42 @@ recording swaps the bars for a lit amber dot), and `pushnote-tray --settings`
 tray per session. The full-colour app icon is used for the Settings
 window/taskbar icon and the launcher entry.
 
+## Context
+
+At hotkey press Pushnote snapshots:
+
+- **Timestamp + hostname** and the active **app / window title**
+  (`WM_CLASS`, `_NET_WM_NAME`).
+- **Terminal / editor**: the foreground process's cwd → git repo, branch, and
+  filename from the window title.
+- **Selected text**: the current X11 PRIMARY selection (mouse drags and most
+  keyboard selections), capped at 1000 chars. Shown as a `selection “…”` chip
+  and saved as a markdown blockquote under the bullet.
+- **Browser URL**: X11 doesn't expose a tab's URL, so the optional MV3 extension
+  in [`browser-extension/`](browser-extension/) reports the active `http(s)` tab
+  to a loopback-only bridge (`127.0.0.1:3947`; requires the extension and skips
+  non-browser windows and incognito). Saved in the metadata suffix as
+  `url \`https://…\`` and shown as a `url` chip.
+- **Glossary**: a repo-root `.pushnote.toml` with `terms = [...]` biases
+  transcription vocabulary.
+
+Every provider fails soft — a note is never blocked on context. Selected text
+and URL are captured only when you press the hotkey, never in the background.
+
+To install the browser URL bridge: open `brave://extensions` (or
+`chrome://extensions`), enable **Developer mode**, **Load unpacked**, and pick
+the `browser-extension/` folder (Firefox: `manifest.firefox.json`; see
+`browser-extension/README.md`). `curl http://127.0.0.1:3947/health` confirms the
+daemon bridge is up.
+
 ## Notes app sinks
 
 Each sink writes one bullet per capture, rendered like:
 
 ```markdown
 - 14:32 — Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.
-  `pushnote` · repo `pushnote` · branch `main` · file `client.py` · app `Code`
+  `pushnote` · repo `pushnote` · branch `main` · file `client.py` · app `Brave` · url `https://example.com/article`
+  > the selected text, if any
 ```
 
 ### Markdown / Obsidian folder
@@ -181,7 +212,7 @@ non-retryable. Payload:
   "id": "uuid",
   "created_at": "2026-12-22T14:59:51-06:00",
   "text": "the transcript",
-  "context": {"app": "Code", "title": "...", "repo": "pushnote", "branch": "main", "file": "client.py", "cwd": "/home/you/code/pushnote", "timestamp": "...", "hostname": "..."},
+  "context": {"app": "Code", "title": "...", "repo": "pushnote", "branch": "main", "file": "client.py", "cwd": "/home/you/code/pushnote", "timestamp": "...", "hostname": "...", "url": "https://…", "selection": "selected text"},
   "bullet": "- 14:59 — the transcript\n  `pushnote` · ...",
   "source": "pushnote"
 }
@@ -332,8 +363,9 @@ transcription vocabulary.
   recorded in `last.json` / `pushnote last`.
 - Transcripts leave the machine only if you send a note to Anchor.
 - Logs record lengths, timings and statuses — not transcript text.
-- Context metadata (app, window title, repo, branch, file, cwd) is shown in
-  the preview before anything is written.
+- Context metadata (app, window title, repo, branch, file, cwd, selected text,
+  browser URL) is shown in the preview before anything is written; selected text
+  and URLs are only read when you press the hotkey.
 
 ## Troubleshooting
 
@@ -361,9 +393,8 @@ transcription vocabulary.
 The GitHub Pages site lives in `site/` (self-contained static HTML/CSS/JS, no
 build step) and deploys via `.github/workflows/pages.yml` on pushes to `main`.
 Enable it once in the repository: **Settings → Pages → Build and deployment →
-Source: GitHub Actions**. Replace the placeholder `https://github.com/your-org/pushnote`
-links in `site/index.html` with the real repository URL (the base URL is noted
-in a comment at the top of the file).
+Source: GitHub Actions**. The site deploys to
+`https://mikecase.github.io/pushnote/`.
 
 ## Development
 

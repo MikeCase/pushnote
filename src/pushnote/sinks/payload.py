@@ -21,6 +21,8 @@ def note_payload(note: Note) -> dict:
             "cwd": ctx.cwd if ctx else "",
             "timestamp": ctx.timestamp if ctx else "",
             "hostname": ctx.hostname if ctx else "",
+            "url": ctx.url if ctx else "",
+            "selection": ctx.selection if ctx else "",
         },
         "bullet": render_bullet(note),
         "source": "pushnote",

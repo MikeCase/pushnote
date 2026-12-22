@@ -69,6 +69,8 @@ open({str(argv_side)!r}, "w", encoding="utf-8").write(json.dumps(sys.argv))
         "cwd": "/home/user/pushnote",
         "timestamp": "t",
         "hostname": "the dev desktop",
+        "url": "",
+        "selection": "",
     }
     assert payload["bullet"].startswith("- 14:32 — hello world\n  `pushnote`")
     argv = json.loads(argv_side.read_text(encoding="utf-8"))
@@ -247,6 +249,19 @@ def test_webhook_sink_config_validation():
     with pytest.raises(SinkError) as excinfo6:
         WebhookSink(url="http://example.test", timeout_s=0)
     assert excinfo6.value.retryable is False
+
+
+def test_payload_includes_url_and_selection():
+    from pushnote.sinks.payload import note_payload
+
+    note = make_note()
+    note.context.url = "https://example.com/page"
+    note.context.selection = "hello\nworld"
+    payload = note_payload(note)
+    assert payload["context"]["url"] == "https://example.com/page"
+    assert payload["context"]["selection"] == "hello\nworld"
+    assert "url `https://example.com/page`" in payload["bullet"]
+    assert "  > hello\n  > world\n" in payload["bullet"]
 
 
 def test_command_and_webhook_via_instance_factory(tmp_path):

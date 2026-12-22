@@ -28,7 +28,14 @@ from .config import (
     save_config,
     validate_config_dict,
 )
-from .context import Context, default_context, take_snapshot
+from .bridge import BrowserBridge
+from .context import (
+    DEFAULT_PROVIDERS,
+    Context,
+    browser_url_provider,
+    default_context,
+    take_snapshot,
+)
 from .ipc import IpcError
 from .note import Note
 from .formatter import context_chips
@@ -63,6 +70,7 @@ class Daemon:
         notifier_factory=None,
         model_cache_dir: Path | str | None = None,
         model_downloader=None,
+        bridge=None,
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
@@ -118,7 +126,13 @@ class Daemon:
         self.outbox = outbox
         self.outbox_poll_s = float(cfg.outbox.poll_seconds)
         self.notifier = notifier if notifier is not None else Notifier(cfg.preview)
-        self.snapshotter = snapshotter if snapshotter is not None else take_snapshot
+        self.bridge = bridge if bridge is not None else BrowserBridge()
+        if snapshotter is not None:
+            self.snapshotter = snapshotter
+        else:
+            bridge_ref = self.bridge
+            providers = tuple(DEFAULT_PROVIDERS) + (browser_url_provider(bridge_ref),)
+            self.snapshotter = lambda: take_snapshot(providers=providers)
         self._last = self._load_last()
 
     # ------------------------------------------------------------------
@@ -252,6 +266,7 @@ class Daemon:
         self._stopping.clear()
         self.bind()
         self._start_warmup()
+        self._start_bridge()
         self._start_outbox_worker()
         try:
             self._accept_loop()
@@ -262,6 +277,7 @@ class Daemon:
         self._stopping.clear()
         self.bind()
         self._start_warmup()
+        self._start_bridge()
         self._start_outbox_worker()
 
         def run() -> None:
@@ -298,8 +314,21 @@ class Daemon:
             self.socket_path.unlink()
         except OSError:
             pass
+        self._stop_bridge()
         self._stop_outbox_worker()
         self._thread = None
+
+    def _start_bridge(self) -> None:
+        try:
+            self.bridge.start()
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("browser bridge failed to start: %s", exc)
+
+    def _stop_bridge(self) -> None:
+        try:
+            self.bridge.stop()
+        except Exception as exc:  # noqa: BLE001
+            self.log.debug("browser bridge stop failed: %s", exc)
 
     def _accept_loop(self) -> None:
         while not self._stopping.is_set():

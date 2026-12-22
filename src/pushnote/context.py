@@ -10,8 +10,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+import select
+import shutil
 import socket
 import subprocess
+import time
 from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -60,6 +63,8 @@ class Context:
     branch: str = ""
     file: str = ""
     cwd: str = ""
+    url: str = ""
+    selection: str = ""
 
 
 CONTEXT_FIELDS = tuple(f.name for f in fields(Context))
@@ -381,11 +386,239 @@ def git_provider(data: dict) -> dict:
     return out
 
 
+# ---------------------------------------------------------------------------
+# selected text (X11 PRIMARY selection)
+# ---------------------------------------------------------------------------
+
+MAX_SELECTION_CHARS = 1000
+SELECTION_TIMEOUT_S = 0.3
+
+BROWSER_TOKENS = (
+    "brave",
+    "chromium",
+    "chrome",
+    "google-chrome",
+    "firefox",
+    "firefox-esr",
+    "firefox-developer",
+    "librewolf",
+    "waterfox",
+    "zen",
+    "vivaldi",
+    "opera",
+    "microsoft-edge",
+)
+_TITLE_BROWSER_MARKERS = (
+    "- brave",
+    "- mozilla firefox",
+    "- firefox",
+    "- chromium",
+    "- google chrome",
+    "- microsoft edge",
+    "- vivaldi",
+    "- opera",
+    "- librewolf",
+    "- waterfox",
+    "- zen",
+)
+
+
+def _read_primary_xlib(timeout: float = SELECTION_TIMEOUT_S) -> str:
+    from Xlib import X, display as xdisplay  # noqa: PLC0415
+
+    d = None
+    win = None
+    try:
+        d = xdisplay.Display()
+        screen = d.screen()
+        win = screen.root.create_window(
+            0,
+            0,
+            1,
+            1,
+            0,
+            screen.root_depth,
+            X.InputOutput,
+            X.CopyFromParent,
+            background_pixel=screen.white_pixel,
+            event_mask=X.PropertyChangeMask,
+        )
+        prop = d.intern_atom("PUSHNOTE_SELECTION")
+        incr = d.intern_atom("INCR")
+        primary = d.intern_atom("PRIMARY")
+        deadline = time.monotonic() + max(0.05, timeout)
+        for target_name in (
+            "UTF8_STRING",
+            "text/plain;charset=utf-8",
+            "STRING",
+            "TEXT",
+        ):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            target = d.intern_atom(target_name)
+            win.convert_selection(primary, target, prop, X.CurrentTime)
+            d.flush()
+            target_deadline = time.monotonic() + remaining
+            while time.monotonic() < target_deadline:
+                got_event = False
+                while d.pending_events():
+                    got_event = True
+                    ev = d.next_event()
+                    if ev.type != X.SelectionNotify:
+                        continue
+                    if getattr(ev, "requestor", None) != win:
+                        continue
+                    if ev.property == X.NONE:
+                        break
+                    props = win.get_full_property(prop, X.AnyPropertyType)
+                    if props is None:
+                        break
+                    if props.property_type == incr:
+                        return ""
+                    raw = props.value
+                    if isinstance(raw, bytes):
+                        data = raw
+                    else:
+                        try:
+                            data = bytes(raw)
+                        except Exception:  # noqa: BLE001
+                            data = str(raw).encode("utf-8", "replace")
+                    try:
+                        return data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        return data.decode("latin-1", "replace")
+                if got_event:
+                    # A SelectionNotify with no property means this target is
+                    # unsupported; try the next target.
+                    break
+                remaining_wait = target_deadline - time.monotonic()
+                if remaining_wait <= 0:
+                    break
+                try:
+                    ready, _, _ = select.select(
+                        [d.fileno()], [], [], min(0.03, remaining_wait)
+                    )
+                except (OSError, ValueError):
+                    break
+                if not ready:
+                    continue
+        return ""
+    finally:
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        if d is not None:
+            try:
+                d.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def _read_primary_xsel(timeout_ms: int = 300) -> str:
+    xsel = shutil.which("xsel")
+    if not xsel:
+        return ""
+    try:
+        cp = subprocess.run(
+            [xsel, "-p", "-o", "-t", str(timeout_ms)],
+            capture_output=True,
+            timeout=1.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if cp.returncode != 0:
+        return ""
+    return cp.stdout.decode("utf-8", "replace")
+
+
+def read_primary_selection(timeout: float = SELECTION_TIMEOUT_S) -> str:
+    """Read the X11 PRIMARY selection; empty string if unavailable."""
+    try:
+        import Xlib  # noqa: F401, PLC0415
+    except Exception:  # noqa: BLE001
+        return _read_primary_xsel(int(timeout * 1000))
+    try:
+        return _read_primary_xlib(timeout)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_pushnote_window(data: dict) -> bool:
+    for key in ("app", "_wm_class", "_wm_instance"):
+        value = str(data.get(key) or "").lower()
+        if "pushnote" in value:
+            return True
+    return False
+
+
+def selection_provider(data: dict) -> dict:
+    try:
+        if _is_pushnote_window(data):
+            return {}
+        text = read_primary_selection()
+        if not isinstance(text, str):
+            return {}
+        text = text.strip()
+        if not text:
+            return {}
+        if len(text) > MAX_SELECTION_CHARS:
+            text = text[:MAX_SELECTION_CHARS] + "…"
+        return {"selection": text}
+    except Exception as exc:  # noqa: BLE001
+        log.debug("selection provider failed: %s", type(exc).__name__)
+        return {}
+
+
+def is_browser_window(data: dict) -> bool:
+    for key in ("app", "_wm_class", "_wm_instance"):
+        value = str(data.get(key) or "").lower()
+        if not value:
+            continue
+        norm = re.sub(r"[\s_]+", "-", value)
+        for token in BROWSER_TOKENS:
+            if re.search(rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])", norm):
+                return True
+    title = str(data.get("title") or "").lower()
+    title_norm = re.sub(r"[\u2013\u2014]", "-", title)
+    if title_norm and any(marker in title_norm for marker in _TITLE_BROWSER_MARKERS):
+        return True
+    return False
+
+
+def browser_url_provider(bridge, max_age_s: float = 86400.0) -> Provider:
+    def provider(data: dict) -> dict:
+        try:
+            if not is_browser_window(data):
+                return {}
+            if bridge is None:
+                return {}
+            latest = bridge.latest()
+            if not isinstance(latest, dict):
+                return {}
+            url = str(latest.get("url") or "").strip()
+            if not url:
+                return {}
+            ts = latest.get("ts")
+            if isinstance(ts, (int, float)) and (time.time() - float(ts)) > max_age_s:
+                return {}
+            return {"url": url}
+        except Exception as exc:  # noqa: BLE001
+            log.debug("browser url provider failed: %s", type(exc).__name__)
+            return {}
+
+    return provider
+
+
 DEFAULT_PROVIDERS: tuple[Provider, ...] = (
     window_provider,
     terminal_provider,
     app_provider,
     git_provider,
+    selection_provider,
 )
 
 

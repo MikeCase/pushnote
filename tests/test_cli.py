@@ -240,3 +240,29 @@ def test_last_prints_audio_path_when_present(monkeypatch, capsys):
     monkeypatch.setattr(cli.ipc, "request", fake_no_audio)
     assert cli.main(["last"]) == 0
     assert "audio:" not in capsys.readouterr().out
+
+
+def test_last_does_not_print_selection_or_url(monkeypatch, capsys):
+    def fake_request(cmd, **kwargs):
+        return {
+            "ok": True,
+            "note": {
+                "created_at": "2026-12-22T14:32:00-06:00",
+                "text": "hello",
+                "sink": "markdown",
+                "where": {"path": "/tmp/daily.md"},
+                "context": {
+                    "repo": "pushnote",
+                    "url": "https://example.com/private",
+                    "selection": "very secret selected text",
+                },
+                "audio_path": None,
+            },
+        }
+
+    monkeypatch.setattr(cli.ipc, "request", fake_request)
+    assert cli.main(["last"]) == 0
+    out = capsys.readouterr().out
+    assert "repo=pushnote" in out
+    assert "very secret selected text" not in out
+    assert "example.com/private" not in out

@@ -136,3 +136,153 @@ def test_git_info_inside_repo(tmp_path):
     info = git_info(str(tmp_path))
     assert info["repo"] == tmp_path.name
     assert info["branch"] == "feature-x"
+
+
+# ---------------------------------------------------------------------------
+# selection provider / browser url provider
+# ---------------------------------------------------------------------------
+
+
+def test_default_providers_include_selection():
+    from pushnote.context import DEFAULT_PROVIDERS, selection_provider
+
+    assert selection_provider in DEFAULT_PROVIDERS
+
+
+def test_selection_provider_reads_strips_and_caps(monkeypatch):
+    import pushnote.context as ctx_mod
+
+    calls = []
+
+    def fake_reader():
+        calls.append(1)
+        return "  hello\nworld  "
+
+    monkeypatch.setattr(ctx_mod, "read_primary_selection", fake_reader)
+    assert ctx_mod.selection_provider({"app": "Code"}) == {"selection": "hello\nworld"}
+    assert calls == [1]
+
+    monkeypatch.setattr(ctx_mod, "read_primary_selection", lambda: "   \n\t ")
+    assert ctx_mod.selection_provider({"app": "Code"}) == {}
+
+    long_text = "a" * 1200
+    monkeypatch.setattr(ctx_mod, "read_primary_selection", lambda: long_text)
+    result = ctx_mod.selection_provider({"app": "Code"})
+    assert result["selection"] == "a" * 1000 + "…"
+    assert len(result["selection"]) == 1001
+
+    def boom():
+        raise RuntimeError("xlib exploded with secret selection")
+
+    monkeypatch.setattr(ctx_mod, "read_primary_selection", boom)
+    assert ctx_mod.selection_provider({"app": "Code"}) == {}
+
+
+def test_selection_provider_skips_pushnote_windows(monkeypatch):
+    import pushnote.context as ctx_mod
+
+    called = []
+    monkeypatch.setattr(
+        ctx_mod, "read_primary_selection", lambda: called.append(1) or "secret"
+    )
+    assert ctx_mod.selection_provider({"app": "pushnote-overlay"}) == {}
+    assert ctx_mod.selection_provider({"_wm_class": "Pushnote"}) == {}
+    assert ctx_mod.selection_provider({"app": "Code"}) == {"selection": "secret"}
+    assert len(called) == 1
+
+
+def test_xsel_fallback_reader(monkeypatch):
+    import pushnote.context as ctx_mod
+
+    monkeypatch.setattr(
+        ctx_mod.shutil,
+        "which",
+        lambda name: "/usr/bin/xsel" if name == "xsel" else None,
+    )
+
+    class CP:
+        returncode = 0
+        stdout = b"from xsel \xff"
+        stderr = b""
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return CP()
+
+    monkeypatch.setattr(ctx_mod.subprocess, "run", fake_run)
+    assert ctx_mod._read_primary_xsel(300) == "from xsel \ufffd"
+    assert calls[0][1:] == ["-p", "-o", "-t", "300"]
+
+    monkeypatch.setattr(ctx_mod.shutil, "which", lambda name: None)
+    assert ctx_mod._read_primary_xsel() == ""
+
+
+class FakeBridgeHolder:
+    def __init__(self, latest_value=None, raises=False):
+        self.value = latest_value
+        self.raises = raises
+        self.calls = 0
+
+    def latest(self):
+        self.calls += 1
+        if self.raises:
+            raise RuntimeError("bridge down")
+        return self.value
+
+
+def test_browser_url_provider_matching_and_freshness():
+    import time
+
+    from pushnote.context import browser_url_provider, is_browser_window
+
+    for data in (
+        {"app": "brave-browser"},
+        {"app": "Brave"},
+        {"_wm_class": "chromium"},
+        {"app": "google-chrome"},
+        {"app": "firefox"},
+        {"app": "firefox-esr"},
+        {"_wm_instance": "librewolf"},
+        {"app": "vivaldi-stable"},
+        {"app": "Microsoft Edge"},
+        {"title": "Example — Brave"},
+        {"title": "Example - Mozilla Firefox"},
+        {"title": "Page - Chromium"},
+    ):
+        assert is_browser_window(data), data
+    for data in (
+        {"app": "Code", "title": "cli.py - Code"},
+        {"app": "Obsidian", "title": "notes.md - Obsidian"},
+        {"app": "zenity"},
+        {"app": "konsole", "title": "bash — Konsole"},
+        {"app": "", "title": ""},
+    ):
+        assert not is_browser_window(data), data
+
+    now = time.time()
+    bridge = FakeBridgeHolder(
+        {"url": "https://example.com/page", "title": "x", "ts": now}
+    )
+    provider = browser_url_provider(bridge)
+    assert provider({"app": "brave-browser"}) == {"url": "https://example.com/page"}
+    assert bridge.calls == 1
+    # Non-browser active window: no URL even though bridge has a fresh one.
+    assert provider({"app": "Code", "title": "cli.py - Code"}) == {}
+    assert bridge.calls == 1  # short-circuits before reading bridge
+
+    stale = FakeBridgeHolder(
+        {"url": "https://old.example/", "title": "old", "ts": now - 90000}
+    )
+    assert browser_url_provider(stale)({"app": "firefox"}) == {}
+
+    assert browser_url_provider(FakeBridgeHolder(None))({"app": "firefox"}) == {}
+    assert (
+        browser_url_provider(FakeBridgeHolder({"url": "   ", "ts": now}))(
+            {"app": "firefox"}
+        )
+        == {}
+    )
+    assert browser_url_provider(FakeBridgeHolder(raises=True))({"app": "firefox"}) == {}
+    assert browser_url_provider(None)({"app": "firefox"}) == {}

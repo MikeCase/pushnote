@@ -7,13 +7,13 @@ version: "@VERSION@"
 release: "1"
 section: sound
 priority: optional
-maintainer: "Pushnote maintainers <maintainers@localhost>"
+maintainer: "Mike Case <MikeCase@users.noreply.github.com>"
 description: |
   Pushnote — push-to-talk voice scratchpad: a local daemon plus tray app with
   a preview overlay and configurable note-app sinks (Notecraft, Anchor,
   Markdown/Obsidian folders, command, webhook).
 vendor: Pushnote
-homepage: "https://github.com/your-org/pushnote"
+homepage: "https://github.com/MikeCase/pushnote"
 license: "See repository"
 depends:
   - python3.12
