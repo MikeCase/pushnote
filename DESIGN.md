@@ -392,9 +392,14 @@ URL. Optional later: tag captures `voice` so they're filterable.
   Notecraft → Anchor → Markdown for one note; the chosen sink is what the
   outbox records). Markdown sink got an invisible `pushnote:id` marker for
   retry idempotency. Default sink stays `notecraft`.
-- **M4 — polish (remaining):** persistent recording indicator (overlay chip or
-  tray instead of the transient toast + Plasma mic icon), README/usage docs,
-  optional systemd hardening.
+- **M4 — polish (done):** `pushnote-tray` (second Rune binary, systemd user
+  unit) with StatusNotifierItem tray (status, Settings…, Retry queued notes,
+  Quit), a full-config Settings window driven by `config.get`/`config.set`
+  (default notes app, enabled sinks + per-sink fields, audio, STT, preview,
+  outbox), and a persistent non-activating recording pill overlay while the
+  daemon is recording. `enabled_sinks` controls which sinks appear in the
+  preview destination picker. README, packaging units and public-release
+  defaults (Anchor default URL `http://localhost:3240`).
 - **M4 — polish:** prompt-bias glossary, silence auto-stop, start/stop sounds,
   tray indicator, systemd unit, `last`/`retry` CLI.
 

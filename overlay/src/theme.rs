@@ -1,3 +1,6 @@
+// Shared by both binaries (pushnote-overlay and pushnote-tray); each uses a subset.
+#![allow(dead_code)]
+
 //! The card's look: warm charcoal, one tungsten-amber accent, and a two-family pairing.
 //!
 //! Fira Sans carries the spoken part (the transcript, buttons, hints); IBM Plex Mono carries the
@@ -134,6 +137,67 @@ pub fn ghost_fill_press() -> Color {
     Color::WHITE.alpha(0.10)
 }
 
+// ---------------------------------------------------------------- settings window
+
+/// Window background: one step deeper than the cards that sit on it.
+pub fn window_bg() -> Color {
+    oklch(0.160, 0.007, 70.0)
+}
+
+/// Inset text field on a card.
+pub fn input_fill() -> Color {
+    oklch(0.150, 0.007, 70.0)
+}
+
+pub fn input_edge() -> Color {
+    Color::WHITE.alpha(0.09)
+}
+
+/// Something is wrong with this field (border and message).
+pub fn error() -> Color {
+    oklch(0.72, 0.15, 32.0)
+}
+
+pub fn error_fill() -> Color {
+    error().alpha(0.10)
+}
+
+pub fn error_edge() -> Color {
+    error().alpha(0.6)
+}
+
+/// A chosen option pill, the focused sidebar item, the "Default" badge.
+pub fn chosen_fill() -> Color {
+    amber().alpha(0.15)
+}
+
+pub fn chosen_fill_hover() -> Color {
+    amber().alpha(0.22)
+}
+
+pub fn chosen_edge() -> Color {
+    amber().alpha(0.55)
+}
+
+/// Hover and press washes for rows, nav items, ghost buttons.
+pub fn wash_hover() -> Color {
+    Color::WHITE.alpha(0.055)
+}
+
+pub fn wash_press() -> Color {
+    Color::WHITE.alpha(0.095)
+}
+
+/// Switch track when off.
+pub fn track_off() -> Color {
+    Color::WHITE.alpha(0.14)
+}
+
+/// Switch knob and other bright little solids.
+pub fn knob() -> Color {
+    oklch(0.97, 0.006, 80.0)
+}
+
 // ---------------------------------------------------------------- type
 
 /// The transcript: sized to be read at a glance from a seated distance.
@@ -154,3 +218,36 @@ pub const KEYCAP: TextStyle = TextStyle::new(10.0, 500.0).mono();
 pub const HINT: TextStyle = TextStyle::new(11.0, 400.0);
 /// Button labels.
 pub const BUTTON: TextStyle = TextStyle::new(12.5, 600.0);
+
+// Settings window: same two families, one step down in scale.
+
+/// App name in the settings header.
+pub const WINDOW_TITLE: TextStyle = TextStyle::new(15.0, 600.0).lh(18.0);
+/// Pane heading ("Notes apps").
+pub const PANE_TITLE: TextStyle = TextStyle::new(18.0, 600.0).lh(22.0);
+/// A notes app's name on its card.
+pub const SINK_TITLE: TextStyle = TextStyle::new(13.5, 600.0).lh(18.0);
+/// Card heading ("DEFAULT NOTES APP").
+pub const SECTION: TextStyle = TextStyle::new(10.5, 600.0).tracking(1.2);
+/// Row title.
+pub const ROW: TextStyle = TextStyle::new(13.0, 400.0).lh(17.0);
+/// Row description and other helper text.
+pub const DESC: TextStyle = TextStyle::new(11.5, 400.0).lh(16.0);
+/// Sidebar item.
+pub const NAV: TextStyle = TextStyle::new(12.5, 500.0);
+/// Header status pill.
+pub const STATUS: TextStyle = TextStyle::new(11.5, 500.0);
+/// Option pill label.
+pub const CHOICE: TextStyle = TextStyle::new(12.0, 500.0);
+/// Text field (names, words).
+pub const INPUT: TextStyle = TextStyle::new(12.5, 400.0).lh(17.0);
+/// Text field for paths, URLs, IDs, numbers.
+pub const INPUT_MONO: TextStyle = TextStyle::new(12.0, 400.0).lh(17.0).mono();
+/// Unit suffix after a number field ("ms", "s").
+pub const UNIT: TextStyle = TextStyle::new(11.5, 400.0);
+/// Validation message under a field.
+pub const ERROR: TextStyle = TextStyle::new(11.5, 400.0).lh(15.0);
+/// "DEFAULT" badge.
+pub const BADGE: TextStyle = TextStyle::new(9.5, 600.0).tracking(0.9);
+/// Version and config path in the sidebar foot.
+pub const FOOT_MONO: TextStyle = TextStyle::new(10.0, 400.0).lh(14.0).mono();

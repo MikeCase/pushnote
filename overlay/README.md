@@ -5,6 +5,15 @@ Rune overlay near the top-center of the primary display: you check the transcrip
 needed, pick where it goes, and tell the daemon what to do. It is a dumb view — it holds no
 state of its own.
 
+The same crate builds **`pushnote-tray`** (`src/bin/pushnote-tray/`), the long-running tray app:
+status icon and menu, the Settings window for the whole config, and the recording pill. See
+[TRAY.md](TRAY.md). Both binaries share the palette and type in `src/theme.rs`.
+
+```sh
+cargo build --release   # -> target/release/pushnote-overlay and target/release/pushnote-tray
+cargo test              # preview-card protocol + tray config/draft/status tests
+```
+
 ## Protocol
 
 **stdin** — one JSON object, read to EOF (close stdin after writing it):

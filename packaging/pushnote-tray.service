@@ -1,0 +1,13 @@
+[Unit]
+Description=Pushnote tray (status, settings, recording pill)
+After=graphical-session.target pushnote.service
+Wants=pushnote.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/pushnote-tray
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
