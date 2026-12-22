@@ -377,15 +377,20 @@ Deliberately not used: event sourcing, a DI container, plugin discovery,
 pub-sub libraries, GoF `AbstractFactory`/`Observer` class hierarchies. At this
 size they'd be structure without a problem to solve.
 
-## 13. Open questions
+## 13. Resolved decisions
 
-1. **Default sink.** Notecraft or Anchor? (The preview can override per note;
-   the default just decides where Enter sends it.)
-2. **Notecraft layout.** A `Daily` section with one page per day is my
-   assumption; the alternative is appending to a single `Inbox` page.
-3. **Anchor shape.** One rolling `Voice notes — YYYY-MM-DD` note per day
-   (matches the daily-bullets choice) vs. one note per capture. And should
-   voice notes carry a `voice` tag so they're filterable?
-4. **Audio retention.** Keep the recording alongside the note (useful for
-   re-listening, costs disk), or delete after transcription?
-5. **Hotkey.** `Meta+Alt+N` OK?
+1. **Default sink:** Notecraft. The preview can still override per note; this
+   just decides where Enter sends it.
+2. **Notecraft layout:** a `Daily` section with one page per day (title
+   `YYYY-MM-DD`), created on the first note of the day. Not a single Inbox.
+3. **Anchor shape:** one rolling `Voice notes — YYYY-MM-DD` note per day, with
+   captures tagged `voice` so they're filterable.
+4. **Audio retention:** delete the recording after a successful save
+   (`keep_audio = false`). No opt-in keep flag for v1.
+5. **Hotkey:** `Meta+Alt+N`, configurable through the KDE custom shortcut
+   (the shortcut is a KDE setting, not stored in pushnote's config; the CLI
+   verb it calls is `pushnote toggle`).
+
+Still to verify during build (not a product decision): whether `notecraft`
+launches with `--control <port>` from the desktop entry or needs an autostart
+wrapper (§7.1).
