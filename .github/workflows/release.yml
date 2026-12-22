@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Go (for nFPM)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Install nFPM
+        run: |
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Rust toolchain (pinned by overlay/rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.99.1"
+
+      - name: Build Python wheel
+        run: |
+          uv build --wheel --out-dir dist
+
+      - name: Build overlay and tray
+        working-directory: overlay
+        run: cargo build --release
+
+      - name: Assemble release tarball
+        id: tarball
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          STAGE=$(mktemp -d)
+          mkdir -p "$STAGE/bin" "$STAGE/scripts" "$STAGE/packaging"
+          install -m 755 overlay/target/release/pushnote-overlay "$STAGE/bin/pushnote-overlay"
+          install -m 755 overlay/target/release/pushnote-tray "$STAGE/bin/pushnote-tray"
+          cp dist/pushnote-"${VERSION}"-*.whl "$STAGE/"
+          install -m 755 scripts/install.sh "$STAGE/scripts/install.sh"
+          install -m 644 packaging/pushnote.service "$STAGE/packaging/pushnote.service"
+          install -m 644 packaging/pushnote-tray.service "$STAGE/packaging/pushnote-tray.service"
+          install -m 644 overlay/packaging/pushnote.desktop "$STAGE/packaging/pushnote.desktop"
+          mkdir -p "$STAGE/packaging/icons"
+          cp -a overlay/packaging/icons/hicolor "$STAGE/packaging/icons/hicolor"
+          (
+            cd "$STAGE"
+            sha256sum bin/pushnote-overlay bin/pushnote-tray pushnote-"${VERSION}"-*.whl > SHA256SUMS
+          )
+          tar -C "$STAGE" -czf dist/pushnote-linux-x86_64.tar.gz .
+          rm -rf "$STAGE"
+          ls -lh dist/pushnote-linux-x86_64.tar.gz
+
+      - name: Build .deb
+        env:
+          PUSHNOTE_PREBUILT_DIR: ${{ github.workspace }}/overlay/target/release
+        run: scripts/build-deb.sh
+
+      - name: Create SHA256SUMS for release assets
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum pushnote-linux-x86_64.tar.gz pushnote_*_amd64.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Determine release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            TAG="$GITHUB_REF_NAME"
+          elif [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="v${{ steps.tarball.outputs.version }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Pushnote ${{ steps.tag.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/pushnote-linux-x86_64.tar.gz
+            dist/pushnote_*_amd64.deb
+            dist/SHA256SUMS

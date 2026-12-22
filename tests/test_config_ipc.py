@@ -189,6 +189,7 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
 
         payload = config_to_dict(cfg)
         payload["sink"] = "markdown"
+        payload["hotkey"]["toggle"] = "Ctrl+Alt+N"
         payload["sinks"]["notecraft"]["enabled"] = False
         payload["sinks"]["markdown"]["dir"] = str(tmp_path / "new-notes")
         payload["sinks"]["markdown"]["label"] = "New Notes"
@@ -253,6 +254,7 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
         assert got["meta"]["config_path"] == str(config_path)
 
         assert daemon.cfg.sink == "markdown"
+        assert daemon.cfg.hotkey.toggle == "Ctrl+Alt+N"
         assert daemon.cfg.audio.speech_threshold == 999
         assert daemon.cfg.audio.keep_dir == str(tmp_path / "kept")
         assert isinstance(daemon.audio, AudioRecorder)

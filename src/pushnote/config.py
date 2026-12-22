@@ -22,11 +22,43 @@ DEFAULT_KEEP_DIR = "~/.local/share/pushnote/audio"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
 DEFAULT_SINK_ID = "notecraft"
 DEFAULT_ANCHOR_URL = "http://localhost:3240"
+DEFAULT_HOTKEY = "Meta+Alt+N"
 
 PREVIEW_MODES = ["overlay", "auto", "kdialog", "none"]
 STT_DEVICES = ["cuda", "cpu"]
 STT_COMPUTE_TYPES = ["float16", "int8_float16", "int8", "float32"]
 STT_MODELS = ["large-v3-turbo", "distil-large-v3", "medium", "small"]
+HOTKEY_ERROR = "must be a shortcut like Ctrl+Alt+N (or empty to disable)"
+
+_MODIFIER_ALIASES = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "alt": "alt",
+    "shift": "shift",
+    "meta": "meta",
+    "super": "meta",
+    "win": "meta",
+}
+_KEY_ALIASES = {
+    "space": "Space",
+    "enter": "Enter",
+    "return": "Enter",
+    "tab": "Tab",
+    "escape": "Escape",
+    "esc": "Escape",
+    "backspace": "Backspace",
+    "delete": "Delete",
+    "insert": "Insert",
+    "home": "Home",
+    "end": "End",
+    "pageup": "PageUp",
+    "pagedown": "PageDown",
+    "up": "Up",
+    "down": "Down",
+    "left": "Left",
+    "right": "Right",
+}
+_KEY_ALIASES.update({f"f{i}": f"F{i}" for i in range(1, 25)})
 
 _LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*$")
 _SINK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -68,6 +100,11 @@ class PreviewConfig:
     mode: str = "auto"
     timeout_s: float = 30.0
     overlay_bin: str = ""
+
+
+@dataclass
+class HotkeyConfig:
+    toggle: str = DEFAULT_HOTKEY
 
 
 @dataclass
@@ -120,9 +157,64 @@ class Config:
     audio: AudioConfig = field(default_factory=AudioConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     preview: PreviewConfig = field(default_factory=PreviewConfig)
+    hotkey: HotkeyConfig = field(default_factory=HotkeyConfig)
     outbox: OutboxConfig = field(default_factory=OutboxConfig)
     sinks: dict[str, dict] = field(default_factory=_default_sinks)
     path: Path | None = None
+
+
+def _canonical_key(token: str) -> str | None:
+    low = token.lower()
+    if low in _KEY_ALIASES:
+        return _KEY_ALIASES[low]
+    if len(token) == 1 and token.isprintable() and not token.isspace():
+        return token.upper()
+    return None
+
+
+def parse_accelerator(
+    value: object,
+) -> tuple[tuple[str, ...], str] | None:
+    """Parse ``Ctrl+Alt+N`` into canonical modifiers + key, or None."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    parts = [part.strip() for part in text.split("+")]
+    if len(parts) < 2 or any(not part for part in parts):
+        return None
+    modifiers: list[str] = []
+    key: str | None = None
+    for index, part in enumerate(parts):
+        low = part.lower()
+        if low in _MODIFIER_ALIASES:
+            if key is not None:
+                return None
+            modifier = _MODIFIER_ALIASES[low]
+            if modifier not in modifiers:
+                modifiers.append(modifier)
+            continue
+        if key is not None or index != len(parts) - 1:
+            return None
+        key = _canonical_key(part)
+        if key is None:
+            return None
+    if key is None or not modifiers:
+        return None
+    return tuple(modifiers), key
+
+
+def validate_hotkey(value: object) -> str | None:
+    """Return an error message for an invalid accelerator, or None if valid."""
+    if not isinstance(value, str):
+        return HOTKEY_ERROR
+    text = value.strip()
+    if text == "":
+        return None
+    if parse_accelerator(text) is None:
+        return HOTKEY_ERROR
+    return None
 
 
 def _apply_section(target: object, block: object, section_name: str) -> None:
@@ -402,6 +494,11 @@ def load_config(path: Path | str | None = None) -> Config:
     _apply_section(cfg.audio, raw.get("audio"), "audio")
     _apply_section(cfg.stt, raw.get("stt"), "stt")
     _apply_section(cfg.preview, raw.get("preview"), "preview")
+    _apply_section(cfg.hotkey, raw.get("hotkey"), "hotkey")
+    cfg.hotkey.toggle = cfg.hotkey.toggle.strip()
+    hotkey_error = validate_hotkey(cfg.hotkey.toggle)
+    if hotkey_error is not None:
+        raise ConfigError(f"hotkey.toggle: {hotkey_error}")
     _apply_section(cfg.outbox, raw.get("outbox"), "outbox")
     if cfg.outbox.poll_seconds <= 0:
         raise ConfigError("[outbox] poll_seconds must be > 0")
@@ -536,6 +633,7 @@ def config_to_dict(cfg: Config) -> dict:
             "timeout_s": cfg.preview.timeout_s,
             "overlay_bin": cfg.preview.overlay_bin,
         },
+        "hotkey": {"toggle": cfg.hotkey.toggle},
         "outbox": {
             "poll_seconds": cfg.outbox.poll_seconds,
             "backoff_s": list(cfg.outbox.backoff_s),
@@ -582,7 +680,7 @@ def save_config(cfg: Config, path: Path | str | None = None) -> Path:
 # strict validation for config.set
 # ---------------------------------------------------------------------------
 
-_TOP_LEVEL_KEYS = ("sink", "audio", "stt", "preview", "outbox", "sinks")
+_TOP_LEVEL_KEYS = ("sink", "audio", "stt", "preview", "hotkey", "outbox", "sinks")
 
 
 def validate_config_dict(raw: object, path: Path | None = None) -> Config:
@@ -682,6 +780,16 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
         ),
     )
 
+    hotkey_raw = _section(raw, "hotkey")
+    toggle_raw = hotkey_raw.get("toggle", defaults.hotkey.toggle)
+    if not isinstance(toggle_raw, str):
+        _fail("hotkey.toggle", HOTKEY_ERROR)
+    toggle = toggle_raw.strip()
+    hotkey_error = validate_hotkey(toggle)
+    if hotkey_error is not None:
+        _fail("hotkey.toggle", hotkey_error)
+    hotkey = HotkeyConfig(toggle=toggle)
+
     outbox_raw = _section(raw, "outbox")
     poll_seconds = _v_float(
         outbox_raw.get("poll_seconds", defaults.outbox.poll_seconds),
@@ -733,6 +841,7 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
         audio=audio,
         stt=stt,
         preview=preview,
+        hotkey=hotkey,
         outbox=outbox,
         sinks=sinks,
         path=path,

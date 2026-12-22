@@ -21,6 +21,7 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.preview.mode == "auto"
     assert cfg.preview.timeout_s == 30
     assert cfg.preview.overlay_bin == ""
+    assert cfg.hotkey.toggle == "Meta+Alt+N"
     assert cfg.outbox.poll_seconds == 2
     assert cfg.outbox.backoff_s == [5, 15, 60, 300, 900, 3600]
     assert list(cfg.sinks) == ["notecraft", "anchor", "markdown"]
@@ -62,6 +63,9 @@ mode = "overlay"
 overlay_bin = "/opt/pushnote-overlay"
 timeout_s = 12.5
 
+[hotkey]
+toggle = "Ctrl+Alt+N"
+
 [outbox]
 poll_seconds = 0.5
 backoff_s = [1, 2.5, 10]
@@ -98,6 +102,7 @@ timeout_s = 7
     assert cfg.preview.mode == "overlay"
     assert cfg.preview.overlay_bin == "/opt/pushnote-overlay"
     assert cfg.preview.timeout_s == 12.5
+    assert cfg.hotkey.toggle == "Ctrl+Alt+N"
     assert cfg.outbox.poll_seconds == 0.5
     assert cfg.outbox.backoff_s == [1.0, 2.5, 10.0]
     assert set(cfg.sinks) == {"markdown", "anchor"}
@@ -147,6 +152,7 @@ timeout_s = 10
     )
     cfg = load_config(path)
     assert cfg.sink == "notecraft"
+    assert cfg.hotkey.toggle == "Meta+Alt+N"
     assert cfg.sinks["notecraft"] == {
         "type": "notecraft",
         "label": "Notecraft",

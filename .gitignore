@@ -8,3 +8,6 @@ spikes/m0/.venv/
 *.egg-info/
 overlay/target/
 overlay/bin/
+
+build/
+dist/

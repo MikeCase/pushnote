@@ -1,0 +1,59 @@
+# nFPM template for the Pushnote .deb.
+# scripts/build-deb.sh renders this file with @STAGE@, @VERSION@ and @SCRIPTS@.
+name: pushnote
+arch: amd64
+platform: linux
+version: "@VERSION@"
+release: "1"
+section: sound
+priority: optional
+maintainer: "Pushnote maintainers <maintainers@localhost>"
+description: |
+  Pushnote — push-to-talk voice scratchpad: a local daemon plus tray app with
+  a preview overlay and configurable note-app sinks (Notecraft, Anchor,
+  Markdown/Obsidian folders, command, webhook).
+vendor: Pushnote
+homepage: "https://github.com/your-org/pushnote"
+license: "See repository"
+depends:
+  - python3.12
+  - pipewire-bin
+  - pulseaudio-utils
+  - x11-utils
+  - git
+contents:
+  - src: "@STAGE@/opt/pushnote"
+    dst: /opt/pushnote
+    file_info:
+      mode: 0755
+  - src: "@STAGE@/usr/bin/pushnote"
+    dst: /usr/bin/pushnote
+    file_info:
+      mode: 0755
+  - src: "@STAGE@/usr/bin/pushnote-overlay"
+    dst: /usr/bin/pushnote-overlay
+    file_info:
+      mode: 0755
+  - src: "@STAGE@/usr/bin/pushnote-tray"
+    dst: /usr/bin/pushnote-tray
+    file_info:
+      mode: 0755
+  - src: "@STAGE@/usr/lib/systemd/user/pushnote.service"
+    dst: /usr/lib/systemd/user/pushnote.service
+    file_info:
+      mode: 0644
+  - src: "@STAGE@/usr/lib/systemd/user/pushnote-tray.service"
+    dst: /usr/lib/systemd/user/pushnote-tray.service
+    file_info:
+      mode: 0644
+  - src: "@STAGE@/usr/share/applications/pushnote.desktop"
+    dst: /usr/share/applications/pushnote.desktop
+    file_info:
+      mode: 0644
+  - src: "@STAGE@/usr/share/icons/hicolor"
+    dst: /usr/share/icons/hicolor
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: "@SCRIPTS@/deb-postinst.sh"
+  preremove: "@SCRIPTS@/deb-prerm.sh"

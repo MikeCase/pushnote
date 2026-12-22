@@ -382,12 +382,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"  error: {exc}")
 
     from .notifier import resolve_overlay_bin
+    from .config import DEFAULT_HOTKEY
 
     overlay_bin = resolve_overlay_bin(cfg.preview.overlay_bin if cfg else "")
     print(
         f"overlay: {overlay_bin or 'MISSING'}"
         + (" [found]" if overlay_bin else " [not found — kdialog/save-as-is fallback]")
     )
+
+    hotkey_value = cfg.hotkey.toggle if cfg is not None else DEFAULT_HOTKEY
+    print(f"hotkey: {hotkey_value or '(disabled)'}")
 
     for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
         print(f"{tool}: {_which(tool)}")

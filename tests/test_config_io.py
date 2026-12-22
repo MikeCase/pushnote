@@ -30,7 +30,7 @@ def inst(type_id, label, enabled=True, **fields):
 
 def test_config_to_dict_full_schema():
     d = config_to_dict(Config())
-    assert list(d) == ["sink", "audio", "stt", "preview", "outbox", "sinks"]
+    assert list(d) == ["sink", "audio", "stt", "preview", "hotkey", "outbox", "sinks"]
     assert "enabled_sinks" not in d
     assert d["sink"] == "notecraft"
     assert d["audio"] == {
@@ -53,6 +53,7 @@ def test_config_to_dict_full_schema():
         "timeout_s": 30.0,
         "overlay_bin": "",
     }
+    assert d["hotkey"] == {"toggle": "Meta+Alt+N"}
     assert d["outbox"] == {
         "poll_seconds": 2.0,
         "backoff_s": [5, 15, 60, 300, 900, 3600],
@@ -123,6 +124,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     cfg.stt.device = "cpu"
     cfg.preview.mode = "none"
     cfg.preview.timeout_s = 12.5
+    cfg.hotkey.toggle = "Ctrl+Alt+N"
     cfg.outbox.poll_seconds = 0.5
     cfg.outbox.backoff_s = [1.0, 2.5]
 
@@ -137,6 +139,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     assert raw["audio"]["keep_dir"] == str(tmp_path / "kept-audio")
     assert raw["stt"]["device"] == "cpu"
     assert raw["preview"] == {"mode": "none", "timeout_s": 12.5, "overlay_bin": ""}
+    assert raw["hotkey"] == {"toggle": "Ctrl+Alt+N"}
     assert raw["outbox"] == {"poll_seconds": 0.5, "backoff_s": [1.0, 2.5]}
     assert raw["sinks"]["notecraft"]["type"] == "notecraft"
     assert raw["sinks"]["notecraft"]["label"] == "Notes"
@@ -180,12 +183,14 @@ def test_validate_config_dict_accepts_valid_roundtrip():
     raw["audio"]["speech_threshold"] = 0
     raw["audio"]["max_seconds"] = 1
     raw["preview"]["timeout_s"] = 0
+    raw["hotkey"]["toggle"] = "Ctrl+Shift+Space"
     raw["outbox"]["backoff_s"] = [0, 2.5]
     cfg = validate_config_dict(raw, path=None)
     assert cfg.sink == "anchor"
     assert cfg.audio.speech_threshold == 0
     assert cfg.audio.max_seconds == 1
     assert cfg.preview.timeout_s == 0.0
+    assert cfg.hotkey.toggle == "Ctrl+Shift+Space"
     assert cfg.outbox.backoff_s == [0.0, 2.5]
     assert cfg.sinks["anchor"]["timeout_s"] == 7.0
     assert cfg.sinks["markdown"]["enabled"] is False
@@ -199,6 +204,7 @@ def test_validate_config_dict_accepts_valid_roundtrip():
             },
         },
         "outbox": {"poll_seconds": 2.0, "backoff_s": [0.0, 2.5]},
+        "hotkey": {"toggle": "Ctrl+Shift+Space"},
     }
 
 
@@ -224,6 +230,7 @@ def _case(mutator):
         (lambda d: d.pop("audio"), "audio:"),
         (lambda d: d.pop("stt"), "stt:"),
         (lambda d: d.pop("preview"), "preview:"),
+        (lambda d: d.pop("hotkey"), "hotkey:"),
         (lambda d: d.pop("outbox"), "outbox:"),
         (lambda d: d.__setitem__("enabled_sinks", ["markdown"]), "enabled_sinks:"),
         (lambda d: d.__setitem__("mystery", 1), "mystery:"),
@@ -368,6 +375,16 @@ def _case(mutator):
         (lambda d: d["stt"].__setitem__("language", "english!"), "stt.language:"),
         (lambda d: d["preview"].__setitem__("mode", "bogus"), "preview.mode:"),
         (lambda d: d["preview"].__setitem__("timeout_s", -1), "preview.timeout_s:"),
+        (lambda d: d["hotkey"].__setitem__("toggle", "N"), "hotkey.toggle:"),
+        (lambda d: d["hotkey"].__setitem__("toggle", "Ctrl+"), "hotkey.toggle:"),
+        (lambda d: d["hotkey"].__setitem__("toggle", "Ctrl+Alt"), "hotkey.toggle:"),
+        (lambda d: d["hotkey"].__setitem__("toggle", "Ctrl+Alt+Foo"), "hotkey.toggle:"),
+        (lambda d: d["hotkey"].__setitem__("toggle", "Hyper+A"), "hotkey.toggle:"),
+        (
+            lambda d: d["hotkey"].__setitem__("toggle", "Ctrl+Alt+Shift"),
+            "hotkey.toggle:",
+        ),
+        (lambda d: d["hotkey"].__setitem__("toggle", 5), "hotkey.toggle:"),
         (lambda d: d["outbox"].__setitem__("poll_seconds", 0), "outbox.poll_seconds:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", []), "outbox.backoff_s:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", [-1]), "outbox.backoff_s:"),
@@ -389,6 +406,66 @@ def test_validate_config_dict_rejects_non_object():
     with pytest.raises(ConfigError) as excinfo:
         validate_config_dict([])
     assert str(excinfo.value).startswith("config:")
+
+
+def test_hotkey_valid_invalid_and_disabled():
+    from pushnote.config import parse_accelerator, validate_hotkey
+
+    assert parse_accelerator("Meta+Alt+N") == (("meta", "alt"), "N")
+    assert parse_accelerator("Ctrl+Alt+N") == (("ctrl", "alt"), "N")
+    assert parse_accelerator("Control+Control+Shift+F9") == (
+        ("ctrl", "shift"),
+        "F9",
+    )
+    assert parse_accelerator("Alt+/") == (("alt",), "/")
+    assert parse_accelerator("super+space") == (("meta",), "Space")
+    assert parse_accelerator("Win+Esc") == (("meta",), "Escape")
+    for bad in (
+        None,
+        5,
+        "",
+        "N",
+        "Ctrl+",
+        "+A",
+        "Ctrl+Alt",
+        "Ctrl+Alt+Foo",
+        "Ctrl+Alt+Shift",
+        "Ctrl+N+Alt",
+        "Hyper+A",
+        "Ctrl+Alt+F25",
+        "Ctrl+Space+A",
+    ):
+        assert parse_accelerator(bad) is None
+        if isinstance(bad, str) and bad != "":
+            assert validate_hotkey(bad) is not None
+    assert validate_hotkey("") is None
+    assert validate_hotkey("   ") is None
+    for good in (
+        "Meta+Alt+N",
+        "Ctrl+Alt+N",
+        "Shift+F9",
+        "Ctrl+Shift+Space",
+        "Alt+/",
+        "Ctrl+Alt+PageDown",
+        "Meta+F24",
+    ):
+        assert validate_hotkey(good) is None
+
+    raw = base_config_dict()
+    raw["hotkey"]["toggle"] = ""
+    cfg = validate_config_dict(raw)
+    assert cfg.hotkey.toggle == ""
+    raw["hotkey"]["toggle"] = "  Ctrl+Alt+N  "
+    cfg2 = validate_config_dict(raw)
+    assert cfg2.hotkey.toggle == "Ctrl+Alt+N"
+    with pytest.raises(ConfigError) as excinfo:
+        validate_config_dict(
+            base_config_dict() | {"hotkey": {"toggle": "Ctrl+Alt+Nope"}}
+        )
+    assert (
+        "hotkey.toggle: must be a shortcut like Ctrl+Alt+N (or empty to disable)"
+        in str(excinfo.value)
+    )
 
 
 # ---------------------------------------------------------------------------

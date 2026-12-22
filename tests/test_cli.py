@@ -202,6 +202,7 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     )
     assert "pushnote/audio" in keep_line
     assert "[keep_audio=false]" in keep_line
+    assert "hotkey: Meta+Alt+N" in out
 
 
 def test_last_prints_audio_path_when_present(monkeypatch, capsys):
