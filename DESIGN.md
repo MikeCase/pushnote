@@ -296,21 +296,35 @@ URL. Optional later: tag captures `voice` so they're filterable.
   `parec`/`xprop`/`/proc` are subprocess calls, and the hotkey command is a
   thin CLI the KDE shortcut invokes. One package, `pushnote`, exposing the
   daemon and a CLI.
-- **Overlay:** a separate small Rust binary, `pushnote-overlay`, built with
-  **Rune** (`github.com/anomalyco/rune`) — Anomaly's (OpenCode's) new Rust UI
-  framework. It's the best match for this specific UI: built-in overlay API
-  (transparent, always-on-top, click-through, per-display, X11
-  override-redirect), tray via StatusNotifierItem, text editing with IME and
-  clipboard, and a CPU fallback if Vulkan isn't available. It's a dumb view:
-  the daemon sends it a preview model (transcript, context chips, destination,
-  actions) over a socket and it returns the edited text + chosen action. A
-  crash or swap of the overlay never touches recording or the outbox.
-- **Rune caveats:** v0.0.1, two months old, pre-release, not on crates.io —
-  consumed by git rev (`rune = { git = "...", rev = "..." }`), API moves under
-  you, issues-only contribution model, docs site is private (source + README
-  are the manual). Pin a rev and bump deliberately. If it gets in the way, the
-  overlay is replaceable behind the same IPC contract — **egui** is the
-  low-risk drop-in, PySide6 the fallback — without touching the daemon.
+- **Overlay (built):** a separate Rust binary, `pushnote-overlay`, in
+  `overlay/`, built with **Rune** (`github.com/anomalyco/rune`) pinned to rev
+  `107fc17f9c30a9c16755b0625291b43628a47ee0` (toolchain pinned in
+  `overlay/rust-toolchain.toml` — Rust 1.99.1; the old cargo rejects Rune's
+  workspace manifest as a git dep). It's a dumb view spawned once per preview:
+  the daemon writes one JSON object to its stdin (``text``, ``chips``,
+  ``destination``, ``timeout_s``) and closes stdin; the binary shows a
+  560×264 warm-charcoal card top-centre with the transcript preselected, the
+  context chips, `→ <sink>`, key hints and Save/Discard buttons; it prints one
+  JSON line on stdout — `{"action":"save","text":...}`,
+  `{"action":"discard"}`, or `{"action":"rerecord"}` — hides and exits 0. The
+  card owns the idle timeout (auto-saves current text) and resets on activity.
+  `preview.mode` = `overlay` (fall back to kdialog if the binary is missing),
+  `auto`, `kdialog`, or `none`. The release binary is installed at
+  `~/.local/bin/pushnote-overlay`; `preview.overlay_bin` / env
+  `PUSHNOTE_OVERLAY_BIN` overrides discovery.
+- **Focus return:** the overlay doesn't restore the prior X11 window, so the
+  daemon captures `_NET_ACTIVE_WINDOW` before spawning it and re-activates that
+  window afterwards via an EWMH ClientMessage (`focus.py`, ctypes libX11,
+  best-effort).
+- **Toasts:** `notifier.popup` prefers `gdbus` → org.freedesktop.Notifications
+  (kdialog's passive popup exits instantly on Plasma 5.27), then kdialog,
+  then notify-send.
+- **Rune caveats:** v0.0.1, months old, pre-release, not on crates.io —
+  consumed by git rev, API moves under you, issues-only contribution model,
+  docs site is private (source + README are the manual). Pin a rev and bump
+  deliberately. If it gets in the way, the overlay is replaceable behind the
+  stdin/stdout JSON contract — **egui** is the low-risk drop-in, PySide6 the
+  fallback — without touching the daemon.
 - **Other alternatives considered:** whole-app Rust (`whisper-rs`) — more build
   effort, STT bindings lag; C++/Qt — more ceremony than needed; Go — weak
   native GUI story and immature Whisper bindings.
@@ -363,9 +377,11 @@ URL. Optional later: tag captures `voice` so they're filterable.
 - **M0 — spike (done):** capture from the headset with `pw-record`, transcribe
   with faster-whisper on CUDA, print text. Findings in §5 (pw-record not parec,
   quiet mic needs normalization, ~0.5 s transcription).
-- **M1 — usable (1–2 days):** daemon + unix socket + KDE hotkey + recording
-  indicator + preview overlay + markdown-folder sink + context snapshot
-  (window title, terminal cwd, git repo/branch). Daily bullets work end-to-end.
+- **M1 — usable (done):** daemon + unix socket + KDE hotkey (`Meta+Alt+N` →
+  `pushnote toggle`) + Rune preview overlay + markdown-folder sink + context
+  snapshot (window title, terminal cwd, git repo/branch). Daily bullets work
+  end-to-end from the hotkey; `~/.config/pushnote/config.toml` and a systemd
+  user unit (`pushnote.service`) are installed on the dev desktop.
 - **M2 — Notecraft sink:** find-or-create today's page in a `Daily` section
   via control API; verify control-mode launch.
 - **M3 — Anchor sink + routing switch:** Anchor adapter, outbox/retry, config
