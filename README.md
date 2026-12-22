@@ -121,6 +121,11 @@ path.)
 CLI verbs: `pushnote toggle`, `status`, `cancel`, `retry`, `last`, `sinks`,
 `config get`, `config set --file -`, `doctor`, `daemon`.
 
+Settings → **Speech to text** shows which models are already downloaded and has
+a **Download** button for the selected model (the daemon fetches it in the
+background via faster-whisper's Hugging Face cache, `~/.cache/huggingface/hub`
+by default; `pushnote doctor` lists cached/missing models).
+
 The recording pill is a small non-activating overlay that stays visible while
 pushnote is listening, with a ticking timer.
 
@@ -248,7 +253,8 @@ source = ""                             # PipeWire source name; empty = system d
 speech_threshold = 350                  # int16 RMS threshold for speech detection
 silence_hold_ms = 1500                  # auto-stop after this much silence
 max_seconds = 300                       # hard recording cap
-keep_audio = false                      # delete the temp WAV after a save
+keep_audio = false                      # keep the WAV after a save (moved to keep_dir)
+keep_dir = "~/.local/share/pushnote/audio"  # where kept recordings go (YYYY-MM-DD_HHMMSS_<id>.wav)
 startup_skip_s = 0.6                    # ignore pw-record's start click
 
 [stt]
@@ -320,7 +326,10 @@ transcription vocabulary.
 ## Privacy
 
 - Audio is captured, transcribed and deleted on the same machine; with
-  `keep_audio = false` the temp WAV is removed after save.
+  `keep_audio = false` the temp WAV is removed after save. With
+  `keep_audio = true` the WAV is moved out of tmpfs into `~/.local/share/pushnote/audio`
+  (`audio.keep_dir`) as `YYYY-MM-DD_HHMMSS_<id>.wav` (0600), and its path is
+  recorded in `last.json` / `pushnote last`.
 - Transcripts leave the machine only if you send a note to Anchor.
 - Logs record lengths, timings and statuses — not transcript text.
 - Context metadata (app, window title, repo, branch, file, cwd) is shown in
