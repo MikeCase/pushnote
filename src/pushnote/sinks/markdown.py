@@ -12,6 +12,10 @@ from .base import Receipt, SinkError
 from .registry import register
 
 
+def _marker(note_id: str) -> str:
+    return f"<!-- pushnote:id:{note_id} -->"
+
+
 @register("markdown")
 class MarkdownSink:
     name = "markdown"
@@ -28,13 +32,19 @@ class MarkdownSink:
     def add_note(self, note: Note) -> Receipt:
         path = self._path_for(note)
         day = note.created_at.strftime("%Y-%m-%d")
+        marker = _marker(note.id)
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                existing = path.read_text(encoding="utf-8")
+                if marker in existing:
+                    return Receipt(id=note.id, path=str(path))
             new_file = not path.exists()
+            bullet = render_bullet(note).rstrip("\n")
             with path.open("a", encoding="utf-8") as fh:
                 if new_file:
                     fh.write(f"# {day}\n\n")
-                fh.write(render_bullet(note))
+                fh.write(f"{bullet} {marker}\n")
                 fh.flush()
                 os.fsync(fh.fileno())
         except OSError as exc:

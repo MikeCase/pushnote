@@ -10,6 +10,7 @@ from pathlib import Path
 from . import paths
 
 DEFAULT_MARKDOWN_DIR = "~/notes/daily"
+DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
 
 
 class ConfigError(Exception):
@@ -42,11 +43,20 @@ class PreviewConfig:
 
 
 @dataclass
+class OutboxConfig:
+    poll_seconds: float = 2.0
+    backoff_s: list[float] = field(
+        default_factory=lambda: list(DEFAULT_OUTBOX_BACKOFF_S)
+    )
+
+
+@dataclass
 class Config:
     sink: str = "markdown"
     audio: AudioConfig = field(default_factory=AudioConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     preview: PreviewConfig = field(default_factory=PreviewConfig)
+    outbox: OutboxConfig = field(default_factory=OutboxConfig)
     sinks: dict[str, dict] = field(
         default_factory=lambda: {"markdown": {"dir": DEFAULT_MARKDOWN_DIR}}
     )
@@ -72,6 +82,15 @@ def _apply_section(target: object, block: object, section_name: str) -> None:
                 value = float(value)
             elif isinstance(current, str):
                 value = str(value)
+            elif isinstance(current, list):
+                if not isinstance(value, list):
+                    raise ConfigError(f"[{section_name}] {f.name}: expected a list")
+                try:
+                    value = [float(item) for item in value]
+                except (TypeError, ValueError) as exc:
+                    raise ConfigError(
+                        f"[{section_name}] {f.name}: invalid value {block[f.name]!r}"
+                    ) from exc
         except (TypeError, ValueError) as exc:
             raise ConfigError(
                 f"[{section_name}] {f.name}: invalid value {block[f.name]!r}"
@@ -102,6 +121,15 @@ def load_config(path: Path | str | None = None) -> Config:
     _apply_section(cfg.audio, raw.get("audio"), "audio")
     _apply_section(cfg.stt, raw.get("stt"), "stt")
     _apply_section(cfg.preview, raw.get("preview"), "preview")
+    _apply_section(cfg.outbox, raw.get("outbox"), "outbox")
+    if cfg.outbox.poll_seconds <= 0:
+        raise ConfigError("[outbox] poll_seconds must be > 0")
+    if not cfg.outbox.backoff_s or any(
+        float(item) < 0 for item in cfg.outbox.backoff_s
+    ):
+        raise ConfigError(
+            "[outbox] backoff_s must be a non-empty list of non-negative seconds"
+        )
 
     sinks_raw = raw.get("sinks")
     if sinks_raw is not None:

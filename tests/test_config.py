@@ -20,6 +20,8 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.preview.timeout_s == 30
     assert cfg.preview.overlay_bin == ""
     assert cfg.sinks["markdown"]["dir"] == "~/notes/daily"
+    assert cfg.outbox.poll_seconds == 2
+    assert cfg.outbox.backoff_s == [5, 15, 60, 300, 900, 3600]
 
 
 def test_parse_from_toml(tmp_path):
@@ -94,5 +96,32 @@ def test_invalid_toml_raises(tmp_path):
 def test_bad_type_raises(tmp_path):
     path = tmp_path / "bad-type.toml"
     path.write_text("[audio]\nmax_seconds = 'soon'\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_outbox_section_parsed(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        "[outbox]\npoll_seconds = 0.5\nbackoff_s = [1, 2.5, 10]\n",
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.outbox.poll_seconds == 0.5
+    assert cfg.outbox.backoff_s == [1.0, 2.5, 10.0]
+
+
+def test_outbox_invalid_values_raise(tmp_path):
+    path = tmp_path / "bad-outbox.toml"
+    path.write_text("[outbox]\npoll_seconds = 0\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text("[outbox]\nbackoff_s = []\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text("[outbox]\nbackoff_s = 'soon'\n", encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text("[outbox]\nbackoff_s = [-1]\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(path)

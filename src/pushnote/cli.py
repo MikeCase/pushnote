@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -77,6 +78,30 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  where: {_where(last)}")
     else:
         print("last: (none)")
+    outbox = resp.get("outbox") or {}
+    print(
+        f"outbox: {outbox.get('pending', 0)} pending, {outbox.get('failed', 0)} failed"
+    )
+    return 0
+
+
+def cmd_retry(args: argparse.Namespace) -> int:
+    fields = {}
+    if getattr(args, "id", None) is not None:
+        fields["id"] = args.id
+    try:
+        resp = ipc.request("retry", timeout=2.0, **fields)
+    except ipc.IpcError as exc:
+        _print_ipc_error("retry", exc)
+        return 1
+    if not resp.get("ok"):
+        print(f"pushnote: {resp.get('error', 'request failed')}", file=sys.stderr)
+        return 1
+    print(f"pushnote: requeued {resp.get('requeued', 0)} note(s)")
+    outbox = resp.get("outbox") or {}
+    print(
+        f"outbox: {outbox.get('pending', 0)} pending, {outbox.get('failed', 0)} failed"
+    )
     return 0
 
 
@@ -198,6 +223,21 @@ def _tool_version(path: str) -> str:
     return lines[0].strip() if lines else ""
 
 
+def _tcp_reachable(url: str, timeout: float = 1.0) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        if not host:
+            return False
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _default_source() -> str:
     if shutil.which("pactl"):
         try:
@@ -303,6 +343,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         print("notecraft-cli: MISSING [sinks.notecraft unavailable]")
 
+    from .sinks.anchor import DEFAULT_BASE_URL, DEFAULT_TOKEN_FILE
+
+    anchor_block = (cfg.sinks.get("anchor", {}) if cfg else {}) or {}
+    anchor_base = str(
+        anchor_block.get("base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL
+    ).rstrip("/")
+    anchor_token_file = Path(
+        str(anchor_block.get("token_file", DEFAULT_TOKEN_FILE) or DEFAULT_TOKEN_FILE)
+    ).expanduser()
+    if anchor_token_file.is_file():
+        try:
+            token_len = len(anchor_token_file.read_text(encoding="utf-8").strip())
+            token_state = f"present, {token_len} chars"
+        except OSError as exc:
+            token_state = f"unreadable ({exc.strerror or exc})"
+    else:
+        token_state = "MISSING"
+    reachable = "reachable" if _tcp_reachable(anchor_base) else "unreachable"
+    print(
+        f"anchor: {anchor_base} [{reachable}] "
+        f"token_file={anchor_token_file} [{token_state}]"
+    )
+
     print(f"default source: {_default_source()}")
     print(f"cuda devices (ctranslate2): {_cuda_device_count()}")
 
@@ -350,6 +413,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("cancel", help="cancel the in-flight note")
     p.set_defaults(handler=cmd_cancel)
+
+    p = sub.add_parser("retry", help="retry queued or failed outbox notes")
+    p.add_argument("--id", type=int, default=None, help="retry one outbox entry")
+    p.set_defaults(handler=cmd_retry)
 
     p = sub.add_parser("last", help="show the last saved note")
     p.set_defaults(handler=cmd_last)

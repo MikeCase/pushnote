@@ -21,7 +21,9 @@ from .ipc import IpcError
 from .note import Note
 from .formatter import context_chips
 from .notifier import Notifier, destination_label, preview_title
-from .sinks import available_sinks, create_sink
+from .outbox import Outbox, deserialize_note
+from .router import Router
+from .sinks import SinkError, available_sinks
 from .state import InvalidTransition, State, StateMachine, ToggleAction
 from .stt import SttEngine, build_initial_prompt
 
@@ -41,6 +43,8 @@ class Daemon:
         state_dir: Path | str | None = None,
         logger: logging.Logger | None = None,
         debounce_s: float = 0.3,
+        outbox: Outbox | None = None,
+        router: Router | None = None,
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
@@ -65,12 +69,25 @@ class Daemon:
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
         self._warmed = False
+        self._outbox_stop = threading.Event()
+        self._outbox_wake = threading.Event()
+        self._outbox_thread: threading.Thread | None = None
 
         self.audio = (
             audio if audio is not None else AudioRecorder(cfg.audio, self.recording_dir)
         )
         self.stt = stt if stt is not None else SttEngine(cfg.stt)
-        self.sink = sink if sink is not None else create_sink(cfg)
+        if router is None:
+            injected = {cfg.sink: sink} if sink is not None else None
+            router = Router(cfg, sinks=injected)
+        self.router = router
+        if outbox is None:
+            outbox = Outbox(
+                self.state_dir / "outbox.db",
+                backoff_s=cfg.outbox.backoff_s,
+            )
+        self.outbox = outbox
+        self.outbox_poll_s = float(cfg.outbox.poll_seconds)
         self.notifier = notifier if notifier is not None else Notifier(cfg.preview)
         self.snapshotter = snapshotter if snapshotter is not None else take_snapshot
         self._last = self._load_last()
@@ -89,12 +106,12 @@ class Daemon:
             return None
         return raw if isinstance(raw, dict) else None
 
-    def _last_payload(self, note: Note, receipt) -> dict:
+    def _last_payload(self, note: Note, receipt, sink: str | None = None) -> dict:
         return {
             "id": note.id,
             "created_at": note.created_at.isoformat(timespec="seconds"),
             "text": note.text,
-            "sink": self.cfg.sink,
+            "sink": sink or self.cfg.sink,
             "where": {
                 "id": receipt.id,
                 "path": receipt.path,
@@ -111,22 +128,6 @@ class Daemon:
             os.replace(tmp, self._last_path())
         except OSError as exc:
             self.log.warning("could not write last.json: %s", exc)
-
-    def _complete_success(self, attempt: int, note: Note, receipt) -> bool:
-        """Record last note and return to idle atomically for status readers."""
-        data = self._last_payload(note, receipt)
-        with self._lock:
-            if self._attempt != attempt:
-                return False
-            self._last = data
-            try:
-                self.machine.set(State.IDLE)
-            except InvalidTransition:
-                self.machine.force(State.IDLE)
-            self._stop_event = None
-            self._cancel_event = None
-        self._write_last(data)
-        return True
 
     # ------------------------------------------------------------------
     # socket server
@@ -174,6 +175,7 @@ class Daemon:
         self._stopping.clear()
         self.bind()
         self._start_warmup()
+        self._start_outbox_worker()
         try:
             self._accept_loop()
         finally:
@@ -183,6 +185,7 @@ class Daemon:
         self._stopping.clear()
         self.bind()
         self._start_warmup()
+        self._start_outbox_worker()
 
         def run() -> None:
             try:
@@ -218,6 +221,7 @@ class Daemon:
             self.socket_path.unlink()
         except OSError:
             pass
+        self._stop_outbox_worker()
         self._thread = None
 
     def _accept_loop(self) -> None:
@@ -289,6 +293,8 @@ class Daemon:
             return self._handle_last()
         if cmd == "sinks":
             return self._handle_sinks()
+        if cmd == "retry":
+            return self._handle_retry(req)
         if cmd == "ping":
             return {"ok": True, "pong": True}
         return {"ok": False, "error": f"unknown command: {cmd}"}
@@ -300,7 +306,41 @@ class Daemon:
     def _handle_status(self) -> dict:
         with self._lock:
             last = self._last
-            return {"ok": True, "state": self.machine.state.value, "last": last}
+        outbox_counts = self._safe_outbox_counts()
+        return {
+            "ok": True,
+            "state": self.machine.state.value,
+            "last": last,
+            "outbox": outbox_counts,
+        }
+
+    def _safe_outbox_counts(self) -> dict[str, int]:
+        try:
+            return self.outbox.counts()
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("could not read outbox counts: %s", exc)
+            return {"pending": 0, "delivered": 0, "failed": 0}
+
+    def _handle_retry(self, req: dict) -> dict:
+        entry_id = req.get("id")
+        parsed_id: int | None = None
+        if entry_id is not None:
+            try:
+                parsed_id = int(entry_id)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": f"invalid id: {entry_id!r}"}
+        try:
+            requeued = self.outbox.retry_now(parsed_id)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception("retry request failed: %s", exc)
+            return {"ok": False, "error": str(exc)}
+        self._outbox_wake.set()
+        self.log.info("retry requested: requeued=%d", requeued)
+        return {
+            "ok": True,
+            "requeued": requeued,
+            "outbox": self._safe_outbox_counts(),
+        }
 
     def _handle_last(self) -> dict:
         with self._lock:
@@ -565,28 +605,25 @@ class Daemon:
                 text=final_text,
                 context=context,
             )
-            save_t0 = time.monotonic()
             try:
-                receipt = self.sink.add_note(note)
+                entry_id = self.outbox.enqueue(note, self.cfg.sink)
             except Exception as exc:  # noqa: BLE001
-                self.log.exception("sink save failed: %s", exc)
+                self.log.exception("outbox enqueue failed: %s", exc)
                 self._finish_idle(attempt)
                 self.notifier.popup(f"pushnote: save failed — {exc}", seconds=8)
                 return
-            save_s = time.monotonic() - save_t0
-            where = receipt.path or receipt.url or receipt.id
-            completed = self._complete_success(attempt, note, receipt)
+            self._finish_idle(attempt)
             if not self.cfg.audio.keep_audio:
                 self._delete(rec.path)
             self.log.info(
-                "saved sink=%s save_s=%.2f text_len=%d where=%s",
+                "queued sink=%s entry=%d text_len=%d",
                 self.cfg.sink,
-                save_s,
+                entry_id,
                 len(final_text),
-                where,
             )
-            if completed:
-                self.notifier.popup(f"pushnote: saved → {where}", seconds=5)
+            # Immediate delivery is done by the outbox worker; waking it keeps
+            # this attempt thread free and avoids double-delivering an entry.
+            self._outbox_wake.set()
         except Exception as exc:  # noqa: BLE001
             self.log.exception("attempt failed: %s", exc)
             self._finish_idle(attempt)
@@ -594,6 +631,170 @@ class Daemon:
                 self.notifier.popup(f"pushnote: error — {exc}", seconds=7)
             except Exception:  # noqa: BLE001
                 pass
+
+    # ------------------------------------------------------------------
+    # outbox worker
+    # ------------------------------------------------------------------
+
+    def _start_outbox_worker(self) -> None:
+        thread = self._outbox_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._outbox_stop.clear()
+        self._outbox_wake.clear()
+        thread = threading.Thread(
+            target=self._outbox_loop, name="pushnote-outbox", daemon=True
+        )
+        self._outbox_thread = thread
+        thread.start()
+
+    def _stop_outbox_worker(self) -> None:
+        self._outbox_stop.set()
+        self._outbox_wake.set()
+        thread = self._outbox_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        self._outbox_thread = None
+        try:
+            self.outbox.close()
+        except Exception as exc:  # noqa: BLE001
+            self.log.debug("outbox close failed: %s", exc)
+
+    def _outbox_loop(self) -> None:
+        while not self._outbox_stop.is_set():
+            try:
+                self.process_outbox_once()
+            except Exception as exc:  # noqa: BLE001
+                self.log.exception("outbox worker error: %s", exc)
+            if self._outbox_stop.is_set():
+                break
+            self._outbox_wake.wait(self.outbox_poll_s)
+            self._outbox_wake.clear()
+
+    def _popup(self, message: str, seconds: int = 8) -> None:
+        try:
+            self.notifier.popup(message, seconds=seconds)
+        except Exception as exc:  # noqa: BLE001
+            self.log.debug("popup failed: %s", exc)
+
+    def process_outbox_once(self, now: float | None = None) -> int:
+        """Deliver all currently due outbox entries; returns delivered count."""
+        delivered = 0
+        try:
+            entries = self.outbox.due(now=now, limit=10)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception("could not read outbox: %s", exc)
+            return 0
+        ts = time.time() if now is None else float(now)
+        for entry in entries:
+            if self._outbox_stop.is_set():
+                break
+            if self._deliver_entry(entry, now=ts):
+                delivered += 1
+        return delivered
+
+    def _deliver_entry(self, entry, *, now: float | None = None) -> bool:
+        try:
+            note = deserialize_note(entry.payload)
+        except Exception as exc:  # noqa: BLE001
+            message = f"invalid queued note: {exc}"
+            self.log.error("outbox entry %d has %s", entry.id, message)
+            try:
+                self.outbox.mark_failed(entry.id, message, now=now)
+            except Exception:  # noqa: BLE001
+                self.log.exception("could not mark outbox entry %d failed", entry.id)
+            self._popup("pushnote: save failed — invalid queued note", seconds=8)
+            return False
+
+        try:
+            sink_name, receipt = self.router.deliver(note, entry.sink)
+        except SinkError as exc:
+            if exc.retryable:
+                self._handle_retryable_failure(entry, exc.message, now=now)
+            else:
+                self._handle_failed(entry, exc.message)
+            return False
+        except Exception as exc:  # noqa: BLE001
+            message = f"{type(exc).__name__}: {exc}"
+            self.log.exception(
+                "outbox entry %d sink=%s unexpected failure", entry.id, entry.sink
+            )
+            self._handle_retryable_failure(entry, message, now=now)
+            return False
+
+        receipt_dict = {
+            "id": receipt.id,
+            "path": receipt.path,
+            "url": receipt.url,
+        }
+        try:
+            self.outbox.mark_delivered(entry.id, receipt_dict)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception(
+                "could not mark outbox entry %d delivered: %s", entry.id, exc
+            )
+
+        data = self._last_payload(note, receipt, sink=sink_name)
+        with self._lock:
+            self._last = data
+        self._write_last(data)
+
+        where = receipt.path or receipt.url or receipt.id
+        retried = entry.attempts > 0
+        self.log.info(
+            "saved sink=%s entry=%d attempts=%d text_len=%d where=%s",
+            sink_name,
+            entry.id,
+            entry.attempts,
+            len(note.text or ""),
+            where,
+        )
+        suffix = " (retried)" if retried else ""
+        self._popup(f"pushnote: saved → {where}{suffix}", seconds=5)
+        return True
+
+    def _handle_retryable_failure(
+        self, entry, message: str, *, now: float | None = None
+    ) -> None:
+        try:
+            self.outbox.mark_retryable(entry.id, message, now=now)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception(
+                "could not mark outbox entry %d retryable: %s", entry.id, exc
+            )
+        updated = None
+        try:
+            updated = self.outbox.get(entry.id)
+        except Exception:  # noqa: BLE001
+            pass
+        attempts = updated.attempts if updated is not None else entry.attempts + 1
+        self.log.warning(
+            "outbox entry %d sink=%s retryable failure (attempt %d): %s",
+            entry.id,
+            entry.sink,
+            attempts,
+            message,
+        )
+        if entry.attempts == 0:
+            self._popup(
+                f"pushnote: queued — {entry.sink} unreachable, will retry",
+                seconds=8,
+            )
+
+    def _handle_failed(self, entry, message: str) -> None:
+        try:
+            self.outbox.mark_failed(entry.id, message)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception(
+                "could not mark outbox entry %d failed: %s", entry.id, exc
+            )
+        self.log.error(
+            "outbox entry %d sink=%s non-retryable failure: %s",
+            entry.id,
+            entry.sink,
+            message,
+        )
+        self._popup(f"pushnote: save failed — {message}", seconds=8)
 
 
 __all__ = ["Daemon", "IpcError"]

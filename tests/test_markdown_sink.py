@@ -24,7 +24,9 @@ def test_creates_dir_and_file_with_heading(tmp_path):
     assert receipt.id == "id-22-32"
     assert receipt.path == str(path)
     assert path.read_text(encoding="utf-8") == (
-        "# 2026-12-22\n\n- 14:32 — hello world\n  `pushnote` · repo `pushnote`\n"
+        "# 2026-12-22\n\n"
+        "- 14:32 — hello world\n"
+        "  `pushnote` · repo `pushnote` <!-- pushnote:id:id-22-32 -->\n"
     )
 
 
@@ -37,10 +39,33 @@ def test_appends_without_repeating_heading(tmp_path):
     assert content == (
         "# 2026-12-22\n\n"
         "- 14:10 — first\n"
-        "  `pushnote` · repo `pushnote`\n"
+        "  `pushnote` · repo `pushnote` <!-- pushnote:id:id-22-10 -->\n"
         "- 14:11 — second\n"
-        "  `pushnote` · repo `pushnote`\n"
+        "  `pushnote` · repo `pushnote` <!-- pushnote:id:id-22-11 -->\n"
     )
+
+
+def test_retry_same_note_id_does_not_duplicate(tmp_path):
+    sink = MarkdownSink({"dir": str(tmp_path)})
+    first = sink.add_note(make_note("once", 22, 32))
+    second = sink.add_note(make_note("once", 22, 32))
+    assert first == second
+    content = (tmp_path / "2026-12-22.md").read_text(encoding="utf-8")
+    assert content.count("- 14:32 — once") == 1
+    assert content.count("<!-- pushnote:id:id-22-32 -->") == 1
+
+
+def test_marker_on_bullet_without_context(tmp_path):
+    sink = MarkdownSink({"dir": str(tmp_path)})
+    note = Note(
+        id="bare-id",
+        created_at=datetime(2026, 12, 22, 14, 32),
+        text="no context",
+        context=Context(),
+    )
+    sink.add_note(note)
+    content = (tmp_path / "2026-12-22.md").read_text(encoding="utf-8")
+    assert "- 14:32 — no context <!-- pushnote:id:bare-id -->\n" in content
 
 
 def test_separate_files_per_day(tmp_path):
