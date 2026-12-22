@@ -16,8 +16,9 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.stt.device == "cuda"
     assert cfg.stt.compute_type == "float16"
     assert cfg.stt.language == "en"
-    assert cfg.preview.mode == "kdialog"
+    assert cfg.preview.mode == "auto"
     assert cfg.preview.timeout_s == 30
+    assert cfg.preview.overlay_bin == ""
     assert cfg.sinks["markdown"]["dir"] == "~/notes/daily"
 
 
@@ -41,7 +42,8 @@ compute_type = "int8"
 language = "es"
 
 [preview]
-mode = "auto"
+mode = "overlay"
+overlay_bin = "/opt/pushnote-overlay"
 timeout_s = 12.5
 
 [sinks.markdown]
@@ -64,7 +66,8 @@ count = 3
     assert cfg.stt.device == "cpu"
     assert cfg.stt.compute_type == "int8"
     assert cfg.stt.language == "es"
-    assert cfg.preview.mode == "auto"
+    assert cfg.preview.mode == "overlay"
+    assert cfg.preview.overlay_bin == "/opt/pushnote-overlay"
     assert cfg.preview.timeout_s == 12.5
     assert cfg.sinks["markdown"] == {"dir": "/tmp/pushnote-notes"}
     assert cfg.sinks["fake"] == {"prefix": "mem:", "count": 3}

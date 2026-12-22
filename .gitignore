@@ -6,3 +6,5 @@ spikes/m0/.venv/
 .pytest_cache/
 *.pyc
 *.egg-info/
+overlay/target/
+overlay/bin/

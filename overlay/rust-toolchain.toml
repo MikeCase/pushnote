@@ -1,0 +1,6 @@
+# Rune's own toolchain (it pins the same channel in its repository). Cargo 1.97.1, the
+# previous default here, refuses to load Rune's manifests as a git dependency
+# ("`default-features = false` cannot override workspace's `default-features`"), so the crate
+# builds on the toolchain Rune itself is developed against.
+[toolchain]
+channel = "1.99.1"

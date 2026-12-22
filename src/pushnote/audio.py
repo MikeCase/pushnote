@@ -83,12 +83,15 @@ class AudioRecorder:
         chunks: list[bytes] = []
         speech = False
         last_loud = 0.0
+        blocks = 0
+        max_rms = 0.0
+        stderr_text = ""
 
         try:
             proc = subprocess.Popen(
                 self.command(),
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
             )
         except OSError as exc:
             self.log.warning("failed to launch pw-record: %s", exc)
@@ -113,7 +116,10 @@ class AudioRecorder:
                     # Ignore the pw-record startup click entirely.
                     continue
                 chunks.append(block)
+                blocks += 1
                 rms = _rms_int16(block)
+                if rms > max_rms:
+                    max_rms = rms
                 if rms > threshold:
                     speech = True
                     last_loud = now
@@ -127,10 +133,23 @@ class AudioRecorder:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+            if proc.stderr is not None:
+                try:
+                    stderr_text = proc.stderr.read().decode("utf-8", "replace").strip()
+                except OSError:
+                    stderr_text = ""
 
         if cancel_event is not None and cancel_event.is_set():
             return None
         if not speech:
+            self.log.info(
+                "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs rc=%s stderr=%r)",
+                blocks,
+                max_rms,
+                time.monotonic() - started,
+                proc.returncode,
+                stderr_text[:300],
+            )
             return None
 
         data = b"".join(chunks)

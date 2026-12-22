@@ -19,7 +19,8 @@ from .config import Config
 from .context import Context, default_context, take_snapshot
 from .ipc import IpcError
 from .note import Note
-from .notifier import Notifier, preview_title
+from .formatter import context_chips
+from .notifier import Notifier, destination_label, preview_title
 from .sinks import available_sinks, create_sink
 from .state import InvalidTransition, State, StateMachine, ToggleAction
 from .stt import SttEngine, build_initial_prompt
@@ -321,6 +322,33 @@ class Daemon:
         self._stop_event = None
         self._cancel_event = None
 
+    def _start_attempt_locked(self) -> int:
+        """Start a recording attempt; caller holds ``self._lock``.
+
+        Used by the hotkey START branch and by the preview's rerecord action
+        (which bypasses the toggle debounce).
+        """
+        self._attempt += 1
+        attempt = self._attempt
+        stop_ev = threading.Event()
+        cancel_ev = threading.Event()
+        self._stop_event = stop_ev
+        self._cancel_event = cancel_ev
+        if self.machine.state != State.RECORDING:
+            try:
+                self.machine.set(State.RECORDING)
+            except InvalidTransition:
+                self.machine.force(State.RECORDING)
+        self.log.info("state -> recording (attempt %d)", attempt)
+        self.notifier.recording_indicator()
+        threading.Thread(
+            target=self._run_attempt,
+            args=(attempt, stop_ev, cancel_ev),
+            name=f"pushnote-attempt-{attempt}",
+            daemon=True,
+        ).start()
+        return attempt
+
     def _handle_toggle(self) -> dict:
         with self._lock:
             action = self.machine.toggle()
@@ -331,20 +359,7 @@ class Daemon:
                     "state": self.machine.state.value,
                 }
             if action is ToggleAction.START:
-                self._attempt += 1
-                attempt = self._attempt
-                stop_ev = threading.Event()
-                cancel_ev = threading.Event()
-                self._stop_event = stop_ev
-                self._cancel_event = cancel_ev
-                self.log.info("state -> recording (attempt %d)", attempt)
-                self.notifier.recording_indicator()
-                threading.Thread(
-                    target=self._run_attempt,
-                    args=(attempt, stop_ev, cancel_ev),
-                    name=f"pushnote-attempt-{attempt}",
-                    daemon=True,
-                ).start()
+                self._start_attempt_locked()
                 return {
                     "ok": True,
                     "action": action.value,
@@ -510,16 +525,28 @@ class Daemon:
                 self._delete(rec.path)
                 return
 
-            edited, should_save = self.notifier.edit(
+            result = self.notifier.edit(
                 preview_title(context),
                 text,
                 "Edit note, Enter to save, Esc to discard",
                 cancel_ev,
+                chips=context_chips(context),
+                destination=destination_label(self.cfg.sink),
             )
             if self._aborted(attempt, cancel_ev):
                 self._delete(rec.path)
                 return
-            if not should_save:
+            action = getattr(result, "action", "save")
+            edited = getattr(result, "text", "")
+            if action == "rerecord":
+                self._delete(rec.path)
+                with self._lock:
+                    if self._attempt != attempt:
+                        return
+                    self.log.info("rerecord requested in preview; starting new attempt")
+                    self._start_attempt_locked()
+                return
+            if action != "save":
                 self._delete(rec.path)
                 self._finish_idle(attempt)
                 self.log.info("discarded in preview")

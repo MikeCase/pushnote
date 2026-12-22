@@ -36,8 +36,9 @@ class STTConfig:
 
 @dataclass
 class PreviewConfig:
-    mode: str = "kdialog"
+    mode: str = "auto"
     timeout_s: float = 30.0
+    overlay_bin: str = ""
 
 
 @dataclass

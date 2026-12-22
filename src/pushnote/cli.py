@@ -263,12 +263,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(
             f"  sink={cfg.sink} source={cfg.audio.source or '(PipeWire default)'} "
             f"stt.model={cfg.stt.model} stt.device={cfg.stt.device} "
-            f"preview.mode={cfg.preview.mode}"
+            f"preview.mode={cfg.preview.mode} preview.timeout_s={cfg.preview.timeout_s:g}"
         )
     except ConfigError as exc:
         print(f"  error: {exc}")
 
-    for tool in ("pw-record", "kdialog", "notify-send", "xprop", "git"):
+    from .notifier import resolve_overlay_bin
+
+    overlay_bin = resolve_overlay_bin(cfg.preview.overlay_bin if cfg else "")
+    print(
+        f"overlay: {overlay_bin or 'MISSING'}"
+        + (" [found]" if overlay_bin else " [not found — kdialog/save-as-is fallback]")
+    )
+
+    for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
         print(f"{tool}: {_which(tool)}")
 
     print(f"default source: {_default_source()}")

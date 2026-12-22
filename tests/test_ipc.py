@@ -10,6 +10,7 @@ from pushnote.audio import Recording
 from pushnote.config import AudioConfig, Config, PreviewConfig, STTConfig
 from pushnote.context import Context
 from pushnote.daemon import Daemon
+from pushnote.notifier import PreviewResult
 from pushnote.sinks import Receipt
 from pushnote.stt import SttResult
 
@@ -66,12 +67,20 @@ class FakeSink:
 
 
 class FakeNotifier:
-    def __init__(self, edited: str | None = None, should_save: bool = True):
+    def __init__(
+        self,
+        edited: str | None = None,
+        should_save: bool = True,
+        actions: list[str] | None = None,
+    ):
         self.popups: list[str] = []
         self.indicators = 0
         self.edits: list[tuple[str, str]] = []
+        self.chips: list[list[str] | None] = []
+        self.destinations: list[str] = []
         self.edited = edited
         self.should_save = should_save
+        self.actions = list(actions) if actions is not None else None
 
     def popup(self, message, seconds=5, title="pushnote"):
         self.popups.append(message)
@@ -79,9 +88,22 @@ class FakeNotifier:
     def recording_indicator(self):
         self.indicators += 1
 
-    def edit(self, title, text, prompt="", cancel_event=None):
+    def edit(
+        self, title, text, prompt="", cancel_event=None, chips=None, destination=""
+    ):
         self.edits.append((title, text))
-        return (self.edited if self.edited is not None else text), self.should_save
+        self.chips.append(chips)
+        self.destinations.append(destination)
+        if self.actions:
+            action = self.actions.pop(0)
+            if action == "save":
+                edited = self.edited if self.edited is not None else text
+                return PreviewResult("save", edited)
+            return PreviewResult(action, "")
+        if not self.should_save:
+            return PreviewResult("discard", "")
+        edited = self.edited if self.edited is not None else text
+        return PreviewResult("save", edited)
 
 
 class BlockingNotifier(FakeNotifier):
@@ -90,13 +112,15 @@ class BlockingNotifier(FakeNotifier):
         self.entered = threading.Event()
         self.saw_cancel = threading.Event()
 
-    def edit(self, title, text, prompt="", cancel_event=None):
+    def edit(
+        self, title, text, prompt="", cancel_event=None, chips=None, destination=""
+    ):
         self.edits.append((title, text))
         self.entered.set()
         while cancel_event is not None and not cancel_event.wait(0.01):
             pass
         self.saw_cancel.set()
-        return text, False
+        return PreviewResult("discard", "")
 
 
 def make_daemon(tmp_path, *, notifier=None, stt_text="fake transcript", edited=None):
@@ -199,6 +223,10 @@ def test_ipc_round_trip_toggle_transcribe_save_last(env):
             "fake transcript",
         )
     ]
+    assert env["notifier"].chips == [
+        ["repo pushnote", "branch main", "file cli.py", "app Code"]
+    ]
+    assert env["notifier"].destinations == ["Fake"]
 
     last = call(sock, "last")
     assert last["ok"]
@@ -221,6 +249,59 @@ def test_ipc_preview_edit_is_saved(tmp_path):
         assert call(sock, "toggle")["action"] == "stop"
         assert wait_for(lambda: call(sock, "status")["last"] is not None)
         assert e["sink"].notes[0].text == "edited text"
+    finally:
+        e["daemon"].stop()
+
+
+def test_ipc_preview_rerecord_restarts_recording(tmp_path):
+    notifier = FakeNotifier(actions=["rerecord", "save"], edited="second pass")
+    e = make_daemon(tmp_path, notifier=notifier)
+    try:
+        sock = e["sock"]
+        assert call(sock, "toggle")["action"] == "start"
+        assert e["audio"].started.wait(1.0)
+        time.sleep(0.35)
+        assert call(sock, "toggle")["action"] == "stop"
+
+        # rerecord automatically starts a fresh attempt (bypasses debounce)
+        assert wait_for(
+            lambda: (
+                e["audio"].calls == 2 and call(sock, "status")["state"] == "recording"
+            )
+        )
+        assert notifier.indicators == 2
+        assert len(notifier.edits) == 1
+
+        time.sleep(0.35)
+        assert call(sock, "toggle")["action"] == "stop"
+        assert wait_for(lambda: call(sock, "status")["last"] is not None)
+        time.sleep(0.1)
+
+        status = call(sock, "status")
+        assert status["state"] == "idle"
+        assert len(e["sink"].notes) == 1
+        assert e["sink"].notes[0].text == "second pass"
+        assert len(notifier.edits) == 2
+    finally:
+        e["daemon"].stop()
+
+
+def test_ipc_preview_discard_saves_nothing(tmp_path):
+    notifier = FakeNotifier(should_save=False)
+    e = make_daemon(tmp_path, notifier=notifier)
+    try:
+        sock = e["sock"]
+        assert call(sock, "toggle")["action"] == "start"
+        assert e["audio"].started.wait(1.0)
+        time.sleep(0.35)
+        assert call(sock, "toggle")["action"] == "stop"
+        assert wait_for(
+            lambda: call(sock, "status")["state"] == "idle" and bool(notifier.edits)
+        )
+        time.sleep(0.1)
+        assert e["sink"].notes == []
+        assert call(sock, "last")["note"] is None
+        assert call(sock, "status")["state"] == "idle"
     finally:
         e["daemon"].stop()
 

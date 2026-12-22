@@ -74,6 +74,22 @@ class StubNotifier:
     def recording_indicator(self) -> None:
         self.popup("● pushnote recording — press Meta+Alt+N to stop", seconds=8)
 
-    def edit(self, title: str, text: str, prompt: str = "", cancel_event=None):
-        self.log.info("preview title=%r text_len=%d", title, len(text))
-        return text, True
+    def edit(
+        self,
+        title: str,
+        text: str,
+        prompt: str = "",
+        cancel_event=None,
+        chips=None,
+        destination: str = "",
+    ):
+        from .notifier import PreviewResult
+
+        self.log.info(
+            "preview title=%r text_len=%d chips=%s destination=%r",
+            title,
+            len(text),
+            chips or [],
+            destination,
+        )
+        return PreviewResult("save", text)
