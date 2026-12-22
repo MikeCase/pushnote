@@ -347,6 +347,15 @@ transcription vocabulary.
 - Logs: `journalctl --user -u pushnote -u pushnote-tray`, plus
   `~/.local/state/pushnote/pushnote.log`.
 
+## Landing page
+
+The GitHub Pages site lives in `site/` (self-contained static HTML/CSS/JS, no
+build step) and deploys via `.github/workflows/pages.yml` on pushes to `main`.
+Enable it once in the repository: **Settings → Pages → Build and deployment →
+Source: GitHub Actions**. Replace the placeholder `https://github.com/your-org/pushnote`
+links in `site/index.html` with the real repository URL (the base URL is noted
+in a comment at the top of the file).
+
 ## Development
 
 ```sh

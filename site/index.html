@@ -1,0 +1,772 @@
+<!doctype html>
+<!--
+  Pushnote landing page — static HTML/CSS/JS, no build step.
+
+  PLACEHOLDER: every repository link and the clone command use the base URL
+  https://github.com/your-org/pushnote (also the "your-org/pushnote" path used in
+  links). Replace "your-org/pushnote" with the real owner/repo before publishing.
+  Open Graph tags are intentionally minimal: add og:url / og:image once the real
+  Pages URL is known.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pushnote — say the note, it lands in your notes app</title>
+  <meta name="description" content="A push-to-talk scratchpad for Linux. Press Meta+Alt+N, speak, hit Enter: the note lands in your notes app as a dated bullet tagged with the repo, branch, file and window you were looking at.">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0f0d0a">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Pushnote — say the note, it lands in your notes app">
+  <meta property="og:description" content="A push-to-talk scratchpad for Linux: local transcription, a small editable preview card, and a dated bullet in the notes app you already use.">
+  <link rel="icon" href="./assets/icons/pushnote.svg" type="image/svg+xml">
+  <link rel="icon" href="./assets/icons/pushnote-32.png" type="image/png" sizes="32x32">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./assets/css/site.css">
+  <script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="container nav__in">
+      <a class="brand" href="#top" aria-label="Pushnote — back to top">
+        <img src="./assets/icons/pushnote.svg" width="26" height="26" alt="">
+        <span>Pushnote</span>
+      </a>
+      <nav class="nav__links" aria-label="Page sections">
+        <a href="#why">Why</a>
+        <a href="#how">How it works</a>
+        <a href="#apps">Notes apps</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#install">Install</a>
+      </nav>
+      <div class="nav__right">
+        <a class="nav__ghost" href="https://github.com/your-org/pushnote">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================================================ hero -->
+    <section class="hero" id="top">
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <div class="hero__brand">
+            <img class="hero__icon" src="./assets/icons/pushnote.svg" width="52" height="52" alt="">
+            <div>
+              <span class="hero__name">Pushnote</span>
+              <span class="eyebrow eyebrow--plain">Push-to-talk scratchpad</span>
+            </div>
+          </div>
+
+          <h1>Say the note.<br>It lands in your<br>notes app.</h1>
+
+          <p class="hero__lead">
+            Press <kbd>Meta+Alt+N</kbd>, say the thought, check the transcript, hit Enter.
+            Pushnote drops it into the notes app you already use as a dated bullet, tagged
+            with the repo, branch, file and window you were looking at.
+          </p>
+
+          <div class="hero__cta">
+            <a class="btn btn--primary" href="#install">Install Pushnote</a>
+            <a class="btn btn--ghost" href="https://github.com/your-org/pushnote">View on GitHub <span aria-hidden="true">↗</span></a>
+          </div>
+
+          <ul class="hero__meta">
+            <li>Local transcription</li>
+            <li>Linux · X11</li>
+            <li>Open source</li>
+            <li>No account</li>
+          </ul>
+        </div>
+
+        <div class="hero__stage">
+          <div class="stage">
+            <div class="stage__scene">
+              <div class="stage__inner">
+                <!-- Dimmed editor window behind the card: real lines from src/pushnote/outbox.py -->
+                <div class="desktop" aria-hidden="true">
+                  <div class="desktop__bar">
+                    <span class="desktop__title">outbox.py <span>— pushnote</span></span>
+                    <span class="desktop__dots"><i></i><i></i><i></i></span>
+                  </div>
+                  <div class="desktop__code">
+<pre class="desktop__ln">256
+257
+258
+259
+260
+261
+262
+263
+264
+265
+266
+267
+268
+269
+270
+271
+272
+273
+274</pre>
+<pre class="desktop__src"><span class="c-k">def</span> mark_retryable(
+    self, entry_id: <span class="c-k">int</span>, error: <span class="c-k">str</span>, *, now: <span class="c-k">float</span> | <span class="c-k">None</span> = <span class="c-k">None</span>
+) -&gt; <span class="c-k">None</span>:
+    ts = time.time() <span class="c-k">if</span> now <span class="c-k">is</span> <span class="c-k">None</span> <span class="c-k">else</span> <span class="c-k">float</span>(now)
+    message = <span class="c-k">str</span>(error <span class="c-k">or</span> <span class="c-s">""</span>)[:MAX_ERROR_CHARS]
+    <span class="c-k">with</span> self._lock:
+        conn = self._db()
+        <span class="c-k">with</span> conn:
+            row = conn.execute(
+                <span class="c-s">"SELECT attempts FROM outbox WHERE id = ?"</span>, (<span class="c-k">int</span>(entry_id),)
+            ).fetchone()
+            <span class="c-k">if</span> row <span class="c-k">is</span> <span class="c-k">None</span>:
+                <span class="c-k">return</span>
+            attempts = <span class="c-k">int</span>(row[<span class="c-s">"attempts"</span>]) + 1
+            index = min(attempts - 1, len(self.backoff_s) - 1)
+            next_at = ts + self.backoff_s[index]
+            conn.execute(
+                <span class="c-s">"""
+                UPDATE outbox</span></pre>
+                  </div>
+                </div>
+
+                <!-- The preview overlay card (see overlay/src/view.rs) -->
+                <div class="card-mock" role="img" aria-label="Mockup of the Pushnote preview card over a code editor. A lit tally dot and the label Voice note sit beside a destination pill reading Notecraft. The transcript — 'Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.' — is selected in amber. Below it are context chips: pushnote, repo pushnote, branch main, file outbox.py, app Code. The footer shows Enter save, Esc discard, Ctrl R re-record, Ctrl D destination, plus Discard and Save buttons.">
+                  <div class="card-mock__head">
+                    <span class="tally"><span class="tally__dot"></span></span>
+                    <span class="card-mock__eyebrow">Voice note</span>
+                    <span class="dest">
+                      <span class="dest__arrow" aria-hidden="true">→</span>
+                      <span class="dest__label">Notecraft</span>
+                      <svg class="dest__chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M 4 6.25 L 8 10.25 L 12 6.25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </span>
+                  </div>
+
+                  <p class="card-mock__transcript"><span class="sel">Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.</span></p>
+
+                  <div class="card-mock__chips">
+                    <span class="chip"><span class="chip__val">pushnote</span></span>
+                    <span class="chip"><span class="chip__key">repo</span><span class="chip__val">pushnote</span></span>
+                    <span class="chip"><span class="chip__key">branch</span><span class="chip__val">main</span></span>
+                    <span class="chip"><span class="chip__key">file</span><span class="chip__val">outbox.py</span></span>
+                    <span class="chip"><span class="chip__key">app</span><span class="chip__val">Code</span></span>
+                  </div>
+
+                  <div class="card-mock__rule"></div>
+
+                  <div class="card-mock__foot">
+                    <div class="card-mock__hints">
+                      <span class="hint"><kbd>Enter</kbd> save</span>
+                      <span class="hint"><kbd>Esc</kbd> discard</span>
+                      <span class="hint"><kbd>Ctrl</kbd><kbd>R</kbd> re-record</span>
+                      <span class="hint"><kbd>Ctrl</kbd><kbd>D</kbd> destination</span>
+                    </div>
+                    <div class="card-mock__actions">
+                      <span class="cbtn cbtn--ghost">Discard</span>
+                      <span class="cbtn cbtn--primary">Save</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ why -->
+    <section class="section band" id="why">
+      <div class="container split">
+        <div class="split__aside">
+          <p class="eyebrow"><span class="eyebrow__num">01</span> Why</p>
+          <h2>You're mid-thought. The note shouldn't cost a context switch.</h2>
+        </div>
+        <div class="split__body why__body">
+          <p class="lead">
+            You're debugging, or halfway through a sentence in a design doc, and something
+            occurs to you. <em>Check the reconnect backoff.</em> By the time you've switched
+            windows, found today's note and typed it, the thought is either gone or out of context.
+          </p>
+          <p>
+            Pushnote is a voice-note layer over the notes apps you already use. It doesn't replace
+            them, sync them, or ask you to move anything. It catches the thought where you are,
+            with the repo, branch, file and window attached, and files the bullet in the app you
+            already trust.
+          </p>
+          <p class="why__not">
+            It isn't a meeting transcriber, a screen recorder, an always-listening assistant, or a cloud service.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ how it works -->
+    <section class="section" id="how">
+      <div class="container split">
+        <div class="split__aside">
+          <p class="eyebrow"><span class="eyebrow__num">02</span> How it works</p>
+          <h2>Press. Speak. Check. Enter.</h2>
+          <p class="lead lead--sm">
+            A few seconds of talking, one look at the transcript, and it's filed. Everything
+            slow happens locally.
+          </p>
+
+          <div class="pill-demo">
+            <div class="pill-mock" role="img" aria-label="The recording pill: an amber dot, the word Recording, the timer 0:07, and the hint Meta+Alt+N to stop.">
+              <span class="pill-mock__dot"></span>
+              <span class="pill-mock__label">Recording</span>
+              <span class="pill-mock__time">0:07</span>
+              <span class="pill-mock__rule"></span>
+              <kbd class="pill-mock__key">Meta+Alt+N</kbd>
+              <span class="pill-mock__hint">to stop</span>
+            </div>
+            <p class="caption">The recording pill — non-activating, click-through, top-centre of the screen.</p>
+          </div>
+        </div>
+
+        <div class="split__body">
+          <ol class="steps">
+            <li class="step">
+              <span class="step__num">01</span>
+              <div>
+                <h3>Press <kbd>Meta+Alt+N</kbd> anywhere</h3>
+                <p>The recording pill appears, the mic opens from PipeWire, and a snapshot of the active window, repo, branch and file is taken at that instant.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num">02</span>
+              <div>
+                <h3>Speak</h3>
+                <p>Recording stops by itself after 1.5 s of silence, or press the hotkey again. A hard cap at 5 minutes guards against a forgotten mic.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num">03</span>
+              <div>
+                <h3>Transcribe locally</h3>
+                <p><code class="inline">faster-whisper</code> runs <code class="inline">large-v3-turbo</code> on CUDA with a CPU fallback, warm in the daemon. A short note takes about 0.5–1 s, biased with the repo, branch, filename and any glossary terms.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num">04</span>
+              <div>
+                <h3>Check the card</h3>
+                <p>The preview overlay opens with the transcript editable and pre-selected, the context chips, and the destination (<code class="inline">→ Notecraft ⌄</code>). <kbd>Enter</kbd> saves, <kbd>Esc</kbd> discards, <kbd>Ctrl</kbd> <kbd>R</kbd> re-records, and <kbd>Ctrl</kbd> <kbd>D</kbd> or the pill switches the app for this note. Leave it 30 s and the text auto-saves as-is.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step__num">05</span>
+              <div>
+                <h3>Delivered</h3>
+                <p>The note is written to a SQLite outbox before anything is sent, then delivered by a worker that retries with backoff (5 s, 15 s, 60 s, up to an hour). A notes app being down or a network blip doesn't lose the note.</p>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ context -->
+    <section class="section band" id="context">
+      <div class="container split split--context">
+        <div class="split__aside">
+          <p class="eyebrow"><span class="eyebrow__num">03</span> Context</p>
+          <h2>Context, not just transcription.</h2>
+          <p class="lead lead--sm">
+            A transcript on its own is a sentence with no memory. Pushnote snapshots what you
+            were doing when you press the hotkey — not when you save — so the bullet still
+            makes sense three weeks later.
+          </p>
+        </div>
+        <div class="split__body">
+          <dl class="sources">
+            <div class="sources__row">
+              <dt>window</dt>
+              <dd>The active app and window title, read from <code class="inline">WM_CLASS</code> and <code class="inline">_NET_WM_NAME</code> on X11.</dd>
+            </div>
+            <div class="sources__row">
+              <dt>terminal</dt>
+              <dd>The foreground process's working directory, resolved to the git repo, branch and remote.</dd>
+            </div>
+            <div class="sources__row">
+              <dt>editor</dt>
+              <dd>The open filename from the window title, with the repo taken from the process cwd.</dd>
+            </div>
+            <div class="sources__row">
+              <dt>glossary</dt>
+              <dd>An optional <code class="inline">.pushnote.toml</code> at the repo root biases transcription towards your names and identifiers: <code class="inline inline--wrap">terms = ["cobra-fang", "kwriteconfig5"]</code>.</dd>
+            </div>
+          </dl>
+
+          <figure class="note-figure">
+            <div class="note-mock">
+              <div class="note-mock__head">
+                <span>Daily note</span>
+                <span>2026-12-22</span>
+              </div>
+              <p class="note-mock__bullet">
+                <span class="note-mock__dash" aria-hidden="true">-</span>
+                <span class="note-mock__time">14:32</span> — Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.
+              </p>
+              <p class="note-mock__meta">
+                <span class="k">pushnote</span> · <span class="k">repo</span> <span class="v">pushnote</span> · <span class="k">branch</span> <span class="v">main</span> · <span class="k">file</span> <span class="v">client.py</span> · <span class="k">app</span> <span class="v">Code</span>
+              </p>
+            </div>
+            <figcaption class="caption">What lands in your daily note — the bullet and its context line. If a provider errors it contributes nothing; a note is never blocked on context.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ notes apps -->
+    <section class="section" id="apps">
+      <div class="container">
+        <div class="sec-head">
+          <p class="eyebrow"><span class="eyebrow__num">04</span> Notes apps</p>
+          <h2>Works with the notes apps you already have.</h2>
+          <p class="lead lead--sm">
+            A sink is one place notes can go. Pushnote ships five types and loads Python
+            plugins as more; every enabled app shows up in the overlay's destination picker.
+          </p>
+        </div>
+
+        <div class="sink-grid">
+          <article class="sink-card">
+            <header class="sink-card__top">
+              <code class="sink-card__id">markdown</code>
+              <span class="sink-card__tag">built in</span>
+            </header>
+            <h3>Markdown / Obsidian folder</h3>
+            <p>Appends to <code class="inline">&lt;folder&gt;/YYYY-MM-DD.md</code>, creating the day's file and heading on demand. Point it at a plain folder or an Obsidian daily-notes folder inside a vault.</p>
+            <footer class="sink-card__foot"><span>Fields</span> <code>dir</code></footer>
+          </article>
+
+          <article class="sink-card">
+            <header class="sink-card__top">
+              <code class="sink-card__id">notecraft</code>
+              <span class="sink-card__tag">built in</span>
+            </header>
+            <h3>Notecraft</h3>
+            <p>Drives <code class="inline">notecraft-cli</code> on your notebooks folder: a notebook, a <code class="inline">Daily</code> section and one Markdown page per day. The app doesn't need to be running.</p>
+            <footer class="sink-card__foot"><span>Fields</span> <code>notebook · section · notebooks · page_format</code></footer>
+          </article>
+
+          <article class="sink-card">
+            <header class="sink-card__top">
+              <code class="sink-card__id">anchor</code>
+              <span class="sink-card__tag">built in</span>
+            </header>
+            <h3>Anchor</h3>
+            <p>A self-hosted, Keep-style notes app. One rolling daily note tagged <code class="inline">voice</code>, appended with optimistic concurrency. A rejected token fails fast instead of tripping fail2ban.</p>
+            <footer class="sink-card__foot"><span>Fields</span> <code>base_url · token_file · tag · timeout_s</code></footer>
+          </article>
+
+          <article class="sink-card">
+            <header class="sink-card__top">
+              <code class="sink-card__id">command</code>
+              <span class="sink-card__tag">built in</span>
+            </header>
+            <h3>Command</h3>
+            <p>Runs your executable with the note JSON on stdin. Exit 0 means saved. The escape hatch for anything with a CLI — Google Keep through <code class="inline">gkeepapi</code>, a shell one-liner, whatever.</p>
+            <footer class="sink-card__foot"><span>Fields</span> <code>command · timeout_s</code></footer>
+          </article>
+
+          <article class="sink-card">
+            <header class="sink-card__top">
+              <code class="sink-card__id">webhook</code>
+              <span class="sink-card__tag">built in</span>
+            </header>
+            <h3>Webhook</h3>
+            <p>POSTs the same JSON to a URL with optional headers. 2xx is saved, 5xx and network errors retry, and most 4xx fail fast. Google Apps Script, n8n, or your own bridge.</p>
+            <footer class="sink-card__foot"><span>Fields</span> <code>url · headers · timeout_s</code></footer>
+          </article>
+
+          <article class="sink-card sink-card--plugin">
+            <header class="sink-card__top">
+              <code class="sink-card__id">plugin</code>
+              <span class="sink-card__tag">python file</span>
+            </header>
+            <h3>Your own sink</h3>
+            <p>Drop a Python file in <code class="inline">~/.config/pushnote/plugins/</code>. It registers a type with a field schema; Settings draws the form and <strong>Add notes app</strong> offers it. Field types: text, number, bool, choice.</p>
+            <footer class="sink-card__foot"><span>API</span> <a href="#extend">@register(fields=[…]) →</a></footer>
+          </article>
+        </div>
+
+        <div class="apps-note">
+          <div>
+            <h3>Several instances, one default.</h3>
+            <p>Enable as many apps as you like, including several of the same type — two vaults, a work Anchor and a home one. The default gets Enter; <kbd>Ctrl</kbd><kbd>D</kbd> or a click on the destination pill switches the app for a single note.</p>
+          </div>
+          <div>
+            <h3>The picker follows your config.</h3>
+            <p>Only enabled apps appear in the overlay, default first. Add one in <span class="nowrap">Settings → Notes apps</span>: pick a type, fill in its fields, and it is available on the next note.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ tray & settings -->
+    <section class="section band" id="tray">
+      <div class="container split split--tray">
+        <div class="split__aside">
+          <p class="eyebrow"><span class="eyebrow__num">05</span> Tray &amp; Settings</p>
+          <h2>A tray icon, a small pill, and one window.</h2>
+          <p class="lead lead--sm">
+            The mark sits in your system tray and mirrors what the daemon is doing. Settings
+            edits the whole config while it runs.
+          </p>
+
+          <div class="feature">
+            <h3>The tray icon is the daemon's state</h3>
+            <p>Idle shows the amber voice bars in a note frame; recording swaps them for a single dot. The menu opens Settings, retries queued notes and quits; the tooltip carries the state and outbox counts.</p>
+            <div class="tray-pair">
+              <span class="tray-chip">
+                <img src="./assets/icons/tray-idle.png" width="22" height="22" alt="Pushnote tray icon, idle: an amber rounded note frame with three voice bars">
+                <span>idle</span>
+              </span>
+              <span class="tray-chip">
+                <img src="./assets/icons/tray-recording.png" width="22" height="22" alt="Pushnote tray icon, recording: an amber rounded note tile with one dot">
+                <span>recording</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="feature">
+            <h3>Settings edits the live config</h3>
+            <p>Notes apps and their fields, audio source and speech thresholds, speech-to-text model, device and language, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
+          </div>
+        </div>
+
+        <div class="split__body">
+          <figure class="shot">
+            <div class="shot__frame">
+              <img src="./assets/img/settings-notes-apps.png" width="1640" height="1440" loading="lazy" decoding="async" alt="The Pushnote Settings window on the Notes apps pane: a sidebar with Notes apps, Audio, Speech to text and Preview &amp; outbox; a Notecraft card marked Default with fields for notebook, section, notebooks folder and page format; and an Anchor card below with Server URL.">
+            </div>
+            <figcaption class="caption">Settings → Notes apps. Every card and field is rendered from <code>meta.sink_types</code> and your <code>config.sinks</code>; nothing about the app types is hard-coded.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ privacy -->
+    <section class="section" id="privacy">
+      <div class="container split split--privacy">
+        <div class="split__aside">
+          <p class="eyebrow"><span class="eyebrow__num">06</span> Privacy</p>
+          <h2>Private by default.</h2>
+          <p class="lead lead--sm">
+            Everything runs on this machine. The only network hop is to your own Anchor
+            instance, if you turn it on. No cloud, no account, no telemetry.
+          </p>
+
+          <div class="flow" role="img" aria-label="Data flow: microphone, pw-record, faster-whisper locally, then the preview card, SQLite outbox and your notes app. An optional branch leads to your own Anchor server only if you enable it.">
+            <span class="flow__row">
+              <span class="flow__node">mic</span>
+              <span class="flow__arrow" aria-hidden="true">→</span>
+              <span class="flow__node">pw-record</span>
+              <span class="flow__arrow" aria-hidden="true">→</span>
+              <span class="flow__node flow__node--amber">faster-whisper · local</span>
+            </span>
+            <span class="flow__row">
+              <span class="flow__node">preview</span>
+              <span class="flow__arrow" aria-hidden="true">→</span>
+              <span class="flow__node">outbox.db</span>
+              <span class="flow__arrow" aria-hidden="true">→</span>
+              <span class="flow__node">your notes app</span>
+            </span>
+            <span class="flow__optional"><span aria-hidden="true">↳</span> optional: <code class="inline">Anchor</code> — only if you enable it, on a server you run</span>
+          </div>
+        </div>
+
+        <div class="split__body">
+          <dl class="ledger">
+            <div class="ledger__row">
+              <dt>Audio</dt>
+              <dd>Captured from PipeWire, transcribed on the same machine, and the temp WAV is deleted after a save. Set <code class="inline">keep_audio = true</code> if you want it kept.</dd>
+            </div>
+            <div class="ledger__row">
+              <dt>Transcripts</dt>
+              <dd>Written only where you send them. Logs record lengths, timings and statuses — never the transcript text.</dd>
+            </div>
+            <div class="ledger__row">
+              <dt>Context</dt>
+              <dd>App, window title, repo, branch, file and cwd are shown in the preview before anything is written to disk.</dd>
+            </div>
+            <div class="ledger__row">
+              <dt>Network</dt>
+              <dd>The single outbound request is to an Anchor URL you configure. Webhooks only fire for a note you send to a webhook. Nothing phones home.</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ install -->
+    <section class="section band" id="install">
+      <div class="container install">
+        <div class="install__aside">
+          <p class="eyebrow"><span class="eyebrow__num">07</span> Install</p>
+          <h2>From clone to first note.</h2>
+          <p class="lead lead--sm">
+            Linux/X11 for now, tested on KDE Plasma 5.27. Wayland hasn't been tested.
+          </p>
+
+          <dl class="req">
+            <div><dt>OS</dt><dd>Linux with X11 (KDE Plasma 5.27 tested)</dd></div>
+            <div><dt>Audio</dt><dd>PipeWire — <code class="inline">pw-record</code>, <code class="inline">pactl</code></dd></div>
+            <div><dt>Python</dt><dd>3.12 + <a href="https://docs.astral.sh/uv/">uv</a></dd></div>
+            <div><dt>Rust</dt><dd>1.99.1, only to build the overlay and tray</dd></div>
+            <div><dt>Tools</dt><dd><code class="inline">xprop</code>, <code class="inline">git</code>; optionally <code class="inline">kdialog</code> (fallback preview) and <code class="inline">gdbus</code> (toasts)</dd></div>
+            <div><dt>Notes app</dt><dd>At least one — a folder is enough, or Notecraft, Anchor, a command, a webhook, a plugin</dd></div>
+          </dl>
+        </div>
+
+        <div class="install__steps">
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">01</span>
+              <div>
+                <h3>Daemon and CLI</h3>
+                <p>Clone, install into a venv, and put <code class="inline">pushnote</code> on your PATH.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">Terminal</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>git clone https://github.com/your-org/pushnote.git pushnote &amp;&amp; cd pushnote
+
+uv venv
+uv pip install -e .
+mkdir -p ~/.local/bin
+ln -sf "$PWD/.venv/bin/pushnote" ~/.local/bin/pushnote</code></pre>
+            </div>
+          </div>
+
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">02</span>
+              <div>
+                <h3>Overlay and tray</h3>
+                <p>Release build with Cargo; the first one takes a minute or two. Installs the two Rune binaries that draw the card, the tray icon and the pill.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">Terminal</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>cd overlay
+cargo build --release
+install -Dm755 target/release/pushnote-overlay ~/.local/bin/pushnote-overlay
+install -Dm755 target/release/pushnote-tray    ~/.local/bin/pushnote-tray
+cd ..</code></pre>
+            </div>
+          </div>
+
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">03</span>
+              <div>
+                <h3>Services</h3>
+                <p>Two systemd user units: the daemon and the tray. The tray opens Settings on demand and shows the recording pill.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">Terminal</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>mkdir -p ~/.config/systemd/user
+cp packaging/pushnote.service packaging/pushnote-tray.service \
+~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre>
+            </div>
+          </div>
+
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">04</span>
+              <div>
+                <h3>Icons and launcher entry</h3>
+                <p>The mark, the symbolic tray glyphs, and a desktop entry whose launcher opens Settings. A second launch hands over to the running tray, so there is only one per session.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">Terminal</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>mkdir -p ~/.local/share/icons ~/.local/share/applications
+cp -r overlay/packaging/icons/hicolor ~/.local/share/icons/
+install -Dm644 overlay/packaging/pushnote.desktop \
+~/.local/share/applications/pushnote.desktop
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2&gt;/dev/null || true
+kbuildsycoca5 --noincremental 2&gt;/dev/null || true</code></pre>
+            </div>
+          </div>
+
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">05</span>
+              <div>
+                <h3>Bind the hotkey</h3>
+                <p>KDE: System Settings → Shortcuts → Custom → New → Command. If <code class="inline">pushnote</code> isn't on the shortcut runner's PATH, use the full path.</p>
+              </div>
+            </div>
+            <dl class="hotkey">
+              <div><dt>Command</dt><dd><code class="inline">pushnote toggle</code></dd></div>
+              <div><dt>Trigger</dt><dd><code class="inline">Meta+Alt+N</code></dd></div>
+            </dl>
+          </div>
+
+          <div class="step-block step-block--last">
+            <div class="step-block__head">
+              <span class="step-block__num">06</span>
+              <div>
+                <h3>Check it</h3>
+                <p><code class="inline">doctor</code> checks binaries, config, audio source, CUDA/model cache, the Notecraft CLI, Anchor reachability and the daemon socket.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">Terminal</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>pushnote doctor
+pushnote status</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ extend -->
+    <section class="section" id="extend">
+      <div class="container">
+        <div class="split split--extend">
+          <div class="split__aside">
+            <p class="eyebrow"><span class="eyebrow__num">08</span> Extend</p>
+            <h2>New notes app? It's a Python file.</h2>
+            <p class="lead lead--sm">
+              Drop a file in <code class="inline">~/.config/pushnote/plugins/</code> (or point
+              <code class="inline">PUSHNOTE_PLUGINS_DIR</code> at a folder) and restart the daemon.
+              <code class="inline">@register</code> declares a type and its fields; Settings renders
+              the form, Add notes app offers it, the daemon validates and saves the config, and the
+              outbox retries its failures like any built-in sink.
+            </p>
+            <p class="links-row">
+              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/docs/plugins.md">Plugin guide <span aria-hidden="true">↗</span></a>
+              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/examples/plugins/example_sink.py">Working example <span aria-hidden="true">↗</span></a>
+              <a class="arrow-link" href="https://github.com/your-org/pushnote/blob/main/DESIGN.md">Design notes <span aria-hidden="true">↗</span></a>
+            </p>
+            <p class="caution">
+              Plugins run inside the daemon with your user's privileges. There's no sandbox —
+              install only plugins you trust.
+            </p>
+          </div>
+
+          <div class="split__body">
+            <div class="code code--tall">
+              <div class="code__bar">
+                <span class="code__name">example_sink.py</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code><span class="c-k">from</span> pushnote.sinks <span class="c-k">import</span> register, Receipt, SinkError
+
+<span class="c-d">@register</span>(
+    <span class="c-s">"file_append"</span>,
+    label=<span class="c-s">"Append to file"</span>,
+    description=<span class="c-s">"Append every note bullet to a plain text file."</span>,
+    fields=[
+        {<span class="c-s">"key"</span>: <span class="c-s">"path"</span>, <span class="c-s">"label"</span>: <span class="c-s">"File"</span>, <span class="c-s">"type"</span>: <span class="c-s">"text"</span>,
+         <span class="c-s">"default"</span>: <span class="c-s">"~/pushnote-notes.txt"</span>, <span class="c-s">"required"</span>: <span class="c-k">True</span>},
+    ],
+)
+<span class="c-k">class</span> FileAppendSink:
+    name = <span class="c-s">"file_append"</span>
+
+    <span class="c-k">def</span> add_note(self, note) -&gt; Receipt:
+        ...
+        <span class="c-k">return</span> Receipt(id=note.id, path=<span class="c-k">str</span>(self.path))</code></pre>
+            </div>
+            <p class="caption caption--tight">A trimmed version of <code>examples/plugins/example_sink.py</code>. Field types are <code>text</code>, <code>number</code>, <code>bool</code> and <code>choice</code>.</p>
+          </div>
+        </div>
+
+        <div class="cli">
+          <h3>Also in the CLI</h3>
+          <p class="cli__lead">The same daemon is behind a small set of verbs — handy for scripts and for <code class="inline">doctor</code>.</p>
+          <dl class="cli__list">
+            <div><dt><code>pushnote toggle</code></dt><dd>Start, stop or cancel the current note — what the hotkey calls</dd></div>
+            <div><dt><code>pushnote status</code></dt><dd>Daemon state, the last note, outbox counts</dd></div>
+            <div><dt><code>pushnote last</code></dt><dd>Show the last saved note</dd></div>
+            <div><dt><code>pushnote sinks</code></dt><dd>Configured instances and available types</dd></div>
+            <div><dt><code>pushnote retry</code></dt><dd>Retry queued and failed notes now</dd></div>
+            <div><dt><code>pushnote cancel</code></dt><dd>Drop the in-flight note</dd></div>
+            <div><dt><code>pushnote config get</code> <span>/</span> <code>config set --file -</code></dt><dd>Read or update the config and sink schema as JSON</dd></div>
+            <div><dt><code>pushnote doctor</code></dt><dd>Check binaries, config, model cache, CLI and socket</dd></div>
+            <div><dt><code>pushnote daemon</code></dt><dd>Run the daemon in the foreground</dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================================================ footer -->
+  <footer class="footer">
+    <div class="container">
+      <div class="footer__top">
+        <div class="footer__brand">
+          <a class="brand" href="#top" aria-label="Pushnote — back to top">
+            <img src="./assets/icons/pushnote.svg" width="30" height="30" alt="">
+            <span>Pushnote</span>
+          </a>
+          <p>A push-to-talk scratchpad for Linux desktops. Local transcription, a small preview card, and a bullet in your notes app.</p>
+        </div>
+        <div class="footer__cols">
+          <div>
+            <h4>Read</h4>
+            <ul>
+              <li><a href="https://github.com/your-org/pushnote/blob/main/README.md">README</a></li>
+              <li><a href="https://github.com/your-org/pushnote/blob/main/DESIGN.md">Design notes</a></li>
+              <li><a href="https://github.com/your-org/pushnote/blob/main/docs/plugins.md">Plugin guide</a></li>
+              <li><a href="https://github.com/your-org/pushnote/blob/main/examples/plugins/example_sink.py">Example plugin</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>Code</h4>
+            <ul>
+              <li><a href="https://github.com/your-org/pushnote">GitHub</a></li>
+              <li><a href="https://github.com/your-org/pushnote/issues">Issues</a></li>
+            </ul>
+          </div>
+          <div>
+            <h4>On this page</h4>
+            <ul>
+              <li><a href="#how">How it works</a></li>
+              <li><a href="#apps">Notes apps</a></li>
+              <li><a href="#install">Install</a></li>
+              <li><a href="#extend">Extend</a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="footer__bottom">
+        <span>Linux · X11-focused · tested on KDE Plasma 5.27 · Pushnote 0.1.0</span>
+        <span>License: see the repository.</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="sr-only" id="live" aria-live="polite"></div>
+  <script src="./assets/js/site.js" defer></script>
+</body>
+</html>
