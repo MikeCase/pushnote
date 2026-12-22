@@ -303,22 +303,35 @@ def app_svg() -> str:
 
 
 def symbolic_svg(recording: bool) -> str:
+    # KDE recolours symbolic icons to the panel foreground only when the file carries the
+    # current-color-scheme style block + ColorScheme-Text class (same shape as Breeze icons).
+    # A bare currentColor with no colour-scheme style renders near-black on dark panels.
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">',
         f"  <title>{'Pushnote (recording)' if recording else 'Pushnote'}</title>",
-        f'  <path d="{TILE_PATH}" fill="none" stroke="currentColor" stroke-width="{SYMBOLIC_STROKE:.2f}" '
-        'stroke-linejoin="round" transform="translate(12 12) scale(0.87) translate(-12 -12)"/>',
+        '  <defs id="defs3051">',
+        '    <style type="text/css" id="current-color-scheme">',
+        "      .ColorScheme-Text {",
+        "        color:#232629;",
+        "      }",
+        "    </style>",
+        "  </defs>",
+        f'  <path class="ColorScheme-Text" d="{TILE_PATH}" '
+        f'style="fill:none;stroke:currentColor;stroke-width:{SYMBOLIC_STROKE:.2f};stroke-linejoin:round" '
+        'transform="translate(12 12) scale(0.87) translate(-12 -12)"/>',
     ]
     if recording:
         parts.append(
-            f'  <circle cx="12" cy="12" r="{SYMBOLIC_DOT_RADIUS:.2f}" fill="currentColor"/>'
+            f'  <circle class="ColorScheme-Text" cx="12" cy="12" r="{SYMBOLIC_DOT_RADIUS:.2f}" '
+            'style="fill:currentColor"/>'
         )
     else:
         for cx, half_h, half_w in SYMBOLIC_BARS:
             parts.append(
-                f'  <rect x="{cx - half_w:.2f}" y="{12.0 - half_h:.2f}" width="{2 * half_w:.2f}" '
-                f'height="{2 * half_h:.2f}" rx="{half_w:.2f}" fill="currentColor"/>'
+                f'  <rect class="ColorScheme-Text" x="{cx - half_w:.2f}" y="{12.0 - half_h:.2f}" '
+                f'width="{2 * half_w:.2f}" height="{2 * half_h:.2f}" rx="{half_w:.2f}" '
+                'style="fill:currentColor"/>'
             )
     parts += ["</svg>", ""]
     return "\n".join(parts)
