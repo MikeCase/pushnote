@@ -384,8 +384,17 @@ URL. Optional later: tag captures `voice` so they're filterable.
   user unit (`pushnote.service`) are installed on the dev desktop.
 - **M2 — Notecraft sink:** find-or-create today's page in a `Daily` section
   via control API; verify control-mode launch.
-- **M3 — Anchor sink + routing switch:** Anchor adapter, outbox/retry, config
-  switch between Notecraft and Anchor, toast links.
+- **M3 — Anchor sink + routing switch (done):** Anchor adapter (rolling
+  `Voice notes — YYYY-MM-DD` note, `voice` tag, Quill Delta append with
+  `baseVersion` conflict retry, single-shot 401 fail-fast), SQLite outbox with
+  exponential backoff + `pushnote retry`, async outbox worker, and the overlay
+  destination picker (click the `→ Notecraft ⌄` pill or `Ctrl+D` to cycle
+  Notecraft → Anchor → Markdown for one note; the chosen sink is what the
+  outbox records). Markdown sink got an invisible `pushnote:id` marker for
+  retry idempotency. Default sink stays `notecraft`.
+- **M4 — polish (remaining):** persistent recording indicator (overlay chip or
+  tray instead of the transient toast + Plasma mic icon), README/usage docs,
+  optional systemd hardening.
 - **M4 — polish:** prompt-bias glossary, silence auto-stop, start/stop sounds,
   tray indicator, systemd unit, `last`/`retry` CLI.
 
