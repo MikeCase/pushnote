@@ -25,7 +25,8 @@ def available_sinks() -> list[str]:
 
 def create_sink(cfg) -> NoteSink:
     """Instantiate the configured sink with its own per-sink config block."""
-    from . import markdown as _markdown  # noqa: F401 - ensure built-in is registered
+    from . import markdown as _markdown  # noqa: F401 - ensure built-ins are registered
+    from . import notecraft as _notecraft  # noqa: F401 - ensure built-ins are registered
 
     sink_name = cfg.sink
     try:

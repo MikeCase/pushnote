@@ -181,6 +181,23 @@ def _which(name: str) -> str:
     return shutil.which(name) or "MISSING"
 
 
+def _tool_version(path: str) -> str:
+    try:
+        cp = subprocess.run(
+            [path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=1.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if cp.returncode != 0:
+        return ""
+    lines = (cp.stdout or cp.stderr).strip().splitlines()
+    return lines[0].strip() if lines else ""
+
+
 def _default_source() -> str:
     if shutil.which("pactl"):
         try:
@@ -278,6 +295,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
         print(f"{tool}: {_which(tool)}")
+
+    notecraft = shutil.which("notecraft-cli")
+    if notecraft:
+        version = _tool_version(notecraft)
+        print(f"notecraft-cli: {notecraft}" + (f" [{version}]" if version else ""))
+    else:
+        print("notecraft-cli: MISSING [sinks.notecraft unavailable]")
 
     print(f"default source: {_default_source()}")
     print(f"cuda devices (ctranslate2): {_cuda_device_count()}")
