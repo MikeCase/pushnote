@@ -110,6 +110,34 @@ def test_parse_overlay_output_actions():
     )
 
 
+def test_parse_overlay_output_destination():
+    assert parse_overlay_output(
+        '{"action":"save","text":"hi","destination":"anchor"}'
+    ) == PreviewResult("save", "hi", "anchor")
+    assert parse_overlay_output(
+        '{"action":"discard","destination":"markdown"}'
+    ) == PreviewResult("discard", "", "markdown")
+    assert parse_overlay_output(
+        '{"action":"rerecord","destination":"notecraft"}'
+    ) == PreviewResult("rerecord", "", "notecraft")
+    assert parse_overlay_output(
+        '{"action":"save","text":"   ","destination":"anchor"}'
+    ) == PreviewResult("discard", "", "anchor")
+    # Missing / non-string / blank destination is tolerated as None.
+    assert parse_overlay_output('{"action":"save","text":"hi"}') == PreviewResult(
+        "save", "hi", None
+    )
+    assert parse_overlay_output(
+        '{"action":"save","text":"hi","destination":null}'
+    ) == PreviewResult("save", "hi", None)
+    assert parse_overlay_output(
+        '{"action":"save","text":"hi","destination":5}'
+    ) == PreviewResult("save", "hi", None)
+    assert parse_overlay_output(
+        '{"action":"discard","destination":""}'
+    ) == PreviewResult("discard", "", None)
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -147,6 +175,79 @@ def test_overlay_save_payload_and_result(tmp_path):
         "destination": "Markdown",
         "timeout_s": 5,
     }
+
+
+def test_overlay_payload_with_destinations_and_default(tmp_path):
+    overlay, side = make_overlay(
+        tmp_path, '{"action":"save","destination":"anchor","text":"ok"}\n'
+    )
+    n = make_notifier(overlay_bin=str(overlay))
+    options = [
+        ("markdown", "Markdown"),
+        ("notecraft", "Notecraft"),
+        ("anchor", "Anchor"),
+    ]
+    res = n.edit(
+        "pushnote — repo pushnote",
+        "raw transcript",
+        chips=["repo pushnote"],
+        destination="Markdown",
+        destinations=options,
+        default_destination="notecraft",
+    )
+    assert res == PreviewResult("save", "ok", "anchor")
+    payload = json.loads(side.read_text(encoding="utf-8"))
+    assert payload == {
+        "text": "raw transcript",
+        "chips": ["repo pushnote"],
+        "destinations": [
+            {"id": "markdown", "label": "Markdown"},
+            {"id": "notecraft", "label": "Notecraft"},
+            {"id": "anchor", "label": "Anchor"},
+        ],
+        "destination": "notecraft",
+        "timeout_s": 5,
+    }
+
+
+def test_overlay_unknown_default_destination_uses_first_option(tmp_path):
+    overlay, side = make_overlay(tmp_path, '{"action":"discard","destination":"b"}\n')
+    n = make_notifier(overlay_bin=str(overlay))
+    res = n.edit(
+        "t",
+        "raw",
+        destinations=[("a", "A"), ("b", "B")],
+        default_destination="nope",
+    )
+    assert res == PreviewResult("discard", "", "b")
+    payload = json.loads(side.read_text(encoding="utf-8"))
+    assert payload["destination"] == "a"
+
+
+def test_kdialog_ignores_destination_picker(tmp_path):
+    kdialog, _ = make_kdialog(tmp_path, "from kdialog")
+    n = make_notifier(mode="kdialog", kdialog=str(kdialog))
+    res = n.edit(
+        "t",
+        "raw",
+        destinations=[("markdown", "Markdown"), ("anchor", "Anchor")],
+        default_destination="anchor",
+    )
+    assert res == PreviewResult("save", "from kdialog", None)
+
+
+def test_stub_notifier_accepts_destinations_and_returns_default():
+    from pushnote.stub import StubNotifier
+
+    n = StubNotifier()
+    res = n.edit(
+        "t",
+        "raw",
+        destinations=[("a", "A"), ("b", "B")],
+        default_destination="b",
+    )
+    assert res == PreviewResult("save", "raw", "b")
+    assert n.edit("t", "raw") == PreviewResult("save", "raw", None)
 
 
 def test_overlay_discard_and_rerecord(tmp_path):

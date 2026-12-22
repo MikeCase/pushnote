@@ -2,7 +2,8 @@
 
 The preview card pushnote's daemon spawns once per voice note. A frameless, always-on-top
 Rune overlay near the top-center of the primary display: you check the transcript, fix it if
-needed, and tell the daemon what to do. It is a dumb view — it holds no state of its own.
+needed, pick where it goes, and tell the daemon what to do. It is a dumb view — it holds no
+state of its own.
 
 ## Protocol
 
@@ -12,7 +13,12 @@ needed, and tell the daemon what to do. It is a dumb view — it holds no state 
 {
   "text": "Check the reconnect backoff in the proxy client.",
   "chips": ["repo `pushnote`", "branch `main`", "app `Code`"],
-  "destination": "Notecraft",
+  "destinations": [
+    {"id": "notecraft", "label": "Notecraft"},
+    {"id": "anchor", "label": "Anchor"},
+    {"id": "markdown", "label": "Markdown"}
+  ],
+  "destination": "notecraft",
   "timeout_s": 30
 }
 ```
@@ -20,18 +26,34 @@ needed, and tell the daemon what to do. It is a dumb view — it holds no state 
 - `text` — the transcript. Preselected on open, so typing replaces it.
 - `chips` — context pills; may be empty or missing. `key \`value\`` and `key value` both render
   as a key + value pill; anything else shows as plain text.
-- `destination` — short label shown as `→ Notecraft`; empty or missing hides it.
+- `destinations` — the places this note can go. Each entry is `{"id": "...", "label": "..."}`;
+  `label` is what the pill shows (defaults to `id` when missing or blank), `id` is what comes
+  back on stdout. Unknown keys in an entry are ignored. Entries need a non-empty string `id`.
+  - Two or more entries: the header shows the current destination as a pill; clicking it or
+    pressing `Ctrl+D` cycles to the next one, wrapping around. The footer gains a
+    `Ctrl D destination` hint.
+  - Exactly one entry: shown as plain text, no cycling, no hint; its `id` still comes back.
+  - Empty array, or no `destinations` key at all: the picker is hidden (see below).
+- `destination` — with `destinations`, the `id` to start on (unknown or missing → the first
+  entry). Without `destinations`, the old single-label behaviour: the string is shown as
+  `→ Notecraft`, empty or missing hides it, and nothing is reported back.
 - `timeout_s` — idle seconds before the card saves by itself. Missing → 30. `0` or negative
   disables the auto-save. The countdown restarts on every key, edit, or click inside the card.
-- Unknown keys are ignored. Wrong types or malformed JSON → exit 2 with a message on stderr.
+- Unknown top-level keys are ignored. Wrong types or malformed JSON → exit 2 with a message on
+  stderr.
 
 **stdout** — exactly one JSON line, then the card hides and the process exits 0:
 
 ```json
-{"action":"save","text":"<final edited text>"}
-{"action":"discard"}
-{"action":"rerecord"}
+{"action":"save","destination":"notecraft","text":"<final edited text>"}
+{"action":"discard","destination":"notecraft"}
+{"action":"rerecord","destination":"notecraft"}
 ```
+
+- `destination` is the selected destination `id`, on every action (`save`, `discard` and
+  `rerecord`), so the daemon knows where the note was headed when the user chose. It is
+  **omitted** when the payload named no destinations (no `destinations`, or an empty array).
+- `text` is present on `save` only.
 
 Nothing else is ever written to stdout. Rune's own diagnostics go to stderr.
 
@@ -42,13 +64,16 @@ Nothing else is ever written to stdout. Rune's own diagnostics go to stderr.
 | `Enter` | `save` with the edited text; an empty or blank field is `discard` |
 | `Esc` | `discard` |
 | `Ctrl+R` | `rerecord` |
+| `Ctrl+D` | next destination (wraps around; only when there are two or more) |
+| clicking the destination pill | same as `Ctrl+D` |
 | `Shift+Enter` | newline in the transcript (Enter still saves) |
 | **Discard** / **Save** buttons | same as `Esc` / `Enter` |
-| clicks on the card's blank areas | keep the transcript focused |
+| clicks on the card's blank areas or the destination pill | keep the transcript focused |
 
 The transcript wraps over three lines and scrolls beyond that, keeping the caret in view.
-Chips wrap onto a second row; longer ones are elided rather than overflowing.
-A 30 s idle auto-save works like `Enter` (current text, or `discard` when empty).
+Chips wrap onto a second row; longer ones are elided rather than overflowing. A destination
+label longer than about 190 pt is elided inside the pill. A 30 s idle auto-save works like
+`Enter` (current text, or `discard` when empty) and carries the current destination.
 
 ## Build
 
@@ -69,23 +94,24 @@ lives in `/tmp/rune-target`; `CARGO_TARGET_DIR=/tmp/rune-target cargo build` reu
 Debug builds include Rune's tooling CLI. The overlay is the `pushnote-overlay` window:
 
 ```sh
-# render the card without a display server (PNG is 2x: 1224x644 for the 612x322 window)
+# render the card without a display server (PNG is 2x: 1384x644 for the 692x322 window)
 ./target/debug/pushnote-overlay --window pushnote-overlay --snap /tmp/overlay.png < sample.json
 
 # drive keys and read the answer on stdout
 printf '[{"t":0.1,"type":"key","name":"Enter"}]' > enter.json
 ./target/debug/pushnote-overlay --window pushnote-overlay --script enter.json < sample.json
-# {"action":"save","text":"..."}
+# {"action":"save","destination":"notecraft","text":"..."}
 
 printf '[{"t":0.1,"type":"key","name":"r","cmd":true}]'  # Ctrl+R -> rerecord
 printf '[{"t":0.1,"type":"key","name":"Escape"}]'        # Esc    -> discard
+printf '[{"t":0.1,"type":"key","name":"d","cmd":true}]'  # Ctrl+D -> next destination
 printf '[{"t":0.1,"type":"type","text":"replaced"},{"t":0.4,"type":"key","name":"Enter"}]'
-printf '[{"t":0.1,"type":"tap","key":"save"}]'           # click Save / "discard"
+printf '[{"t":0.1,"type":"tap","key":"save"}]'           # click Save / "discard" / "destination"
 ```
 
 With a terminal on stdin, or with no piped payload and a tooling flag, a built-in demo note
-is shown so `--snap` works with nothing attached. A piped but empty stdin without flags is an
-error (exit 2).
+(three destinations) is shown so `--snap` works with nothing attached. A piped but empty stdin
+without flags is an error (exit 2).
 
 The headless runner fast-forwards idle gaps without polling, so the idle auto-save only shows
 up there with a short `timeout_s` (around 0.1 s). In the real window it fires on time.
@@ -95,6 +121,11 @@ up there with a short `timeout_s` (around 0.1 s). In the real window it fires on
 - Write the JSON, close stdin, and read stdout until the process exits — one line is the
   whole answer. The overlay exits on its own, including at the idle timeout, so a daemon-side
   kill timer is only a backstop.
+- Read `destination` from any action's answer (absent when `destinations` was empty or not
+  sent) and route the note by that id; labels are display-only and may contain spaces,
+  punctuation or non-ASCII.
+- The picked destination is reported even on `discard` and `rerecord`: it is where the note
+  was headed when the user acted on the preview, not a promise it was written there.
 - Do not pass arguments; arguments mean "tooling CLI".
 - The overlay takes X keyboard focus when it shows and does not restore the previous window
   afterwards — that stays the daemon's job.

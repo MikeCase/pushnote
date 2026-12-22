@@ -69,7 +69,15 @@ class FakeNotifier:
         self.indicators += 1
 
     def edit(
-        self, title, text, prompt="", cancel_event=None, chips=None, destination=""
+        self,
+        title,
+        text,
+        prompt="",
+        cancel_event=None,
+        chips=None,
+        destination="",
+        destinations=None,
+        default_destination=None,
     ):
         self.edits += 1
         return PreviewResult("save", text)

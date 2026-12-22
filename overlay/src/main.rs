@@ -4,13 +4,18 @@
 //! user chose. Nothing else is ever written to stdout.
 //!
 //! ```text
-//! stdin:  {"text": "...", "chips": ["repo `pushnote`", ...], "destination": "Notecraft", "timeout_s": 30}
-//! stdout: {"action":"save","text":"..."} | {"action":"discard"} | {"action":"rerecord"}
+//! stdin:  {"text": "...", "chips": ["repo `pushnote`", ...],
+//!          "destinations": [{"id": "notecraft", "label": "Notecraft"}, ...],
+//!          "destination": "notecraft", "timeout_s": 30}
+//! stdout: {"action":"save","destination":"notecraft","text":"..."}
+//!       | {"action":"discard","destination":"notecraft"}
+//!       | {"action":"rerecord","destination":"notecraft"}
 //! ```
 //!
-//! Enter saves (empty text is a discard), Esc discards, Ctrl+R re-records. After `timeout_s`
-//! seconds without a key or edit the card saves the text as-is (or discards if it is empty), so
-//! a forgotten preview never leaves the process hanging.
+//! Enter saves (empty text is a discard), Esc discards, Ctrl+R re-records, Ctrl+D cycles the
+//! destination (clicking the destination pill does the same). After `timeout_s` seconds without
+//! a key, edit or press the card saves the text as-is (or discards if it is empty), so a
+//! forgotten preview never leaves the process hanging.
 
 mod theme;
 mod view;
@@ -23,7 +28,7 @@ use rune::{
     App, AppHandle, AppSpec, DisplayTarget, Key, KeyEvent, KeyPolicy, OverlayHandle, OverlayInput,
     OverlayLevel, OverlayOptions, OverlaySpec, RunOptions, ScreenEdge, TextEdit, Tx, WindowSpec,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 const OVERLAY_NAME: &str = "pushnote-overlay";
 const DEFAULT_TIMEOUT_S: f64 = 30.0;
@@ -36,7 +41,12 @@ const TOP_MARGIN: f32 = 30.0;
 const DEMO: &str = r#"{
   "text": "Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.",
   "chips": ["repo `pushnote`", "branch `main`", "app `Code`"],
-  "destination": "Notecraft",
+  "destinations": [
+    {"id": "notecraft", "label": "Notecraft"},
+    {"id": "anchor", "label": "Anchor"},
+    {"id": "markdown", "label": "Markdown"}
+  ],
+  "destination": "notecraft",
   "timeout_s": 30
 }"#;
 
@@ -47,11 +57,80 @@ pub enum Action {
     Rerecord,
 }
 
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::Save => "save",
+            Action::Discard => "discard",
+            Action::Rerecord => "rerecord",
+        }
+    }
+}
+
+/// One entry of the `destinations` list: the id reported back, and the label on the pill.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dest {
+    pub id: String,
+    pub label: String,
+}
+
+/// Where the note goes, as the preview knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Target {
+    /// Nothing to show: no `destinations`, and no static `destination` label either.
+    None,
+    /// A payload without `destinations`: its `destination` string is only a label to display,
+    /// not a choice. Nothing is reported back, because there is no id to name.
+    Label(String),
+    /// `destinations` entries with the selected index. One entry is shown statically; two or
+    /// more make the header pill a picker.
+    List { options: Vec<Dest>, selected: usize },
+}
+
+impl Target {
+    /// The label shown in the header, if any.
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Target::None => None,
+            Target::Label(label) => Some(label),
+            Target::List { options, selected } => {
+                options.get(*selected).map(|dest| dest.label.as_str())
+            }
+        }
+    }
+
+    /// True when there is more than one destination, i.e. something to pick.
+    pub fn is_picker(&self) -> bool {
+        matches!(self, Target::List { options, .. } if options.len() > 1)
+    }
+
+    /// The id reported on stdout; `None` when the payload named no destinations.
+    pub fn selected_id(&self) -> Option<&str> {
+        match self {
+            Target::List { options, selected } => {
+                options.get(*selected).map(|dest| dest.id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// Move to the next destination, wrapping around. False when there is nothing to pick.
+    pub fn cycle(&mut self) -> bool {
+        match self {
+            Target::List { options, selected } if options.len() > 1 => {
+                *selected = (*selected + 1) % options.len();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Preview {
     text: String,
     chips: Vec<String>,
-    destination: String,
+    target: Target,
     /// `None` disables the idle auto-save.
     timeout_s: Option<f64>,
 }
@@ -61,7 +140,7 @@ impl Default for Preview {
         Self {
             text: String::new(),
             chips: Vec::new(),
-            destination: String::new(),
+            target: Target::None,
             timeout_s: Some(DEFAULT_TIMEOUT_S),
         }
     }
@@ -70,7 +149,7 @@ impl Default for Preview {
 pub struct State {
     pub note: TextEdit,
     pub chips: Vec<String>,
-    pub destination: String,
+    pub target: Target,
     pub handle: Option<OverlayHandle<State>>,
     /// The windowless host app's handle; `finish` uses it to end the process from the overlay.
     pub app: Option<AppHandle<State>>,
@@ -97,7 +176,7 @@ fn init() -> State {
     State {
         note,
         chips: preview.chips,
-        destination: preview.destination,
+        target: preview.target,
         handle: None,
         app: None,
         timeout_s: preview.timeout_s,
@@ -112,6 +191,13 @@ impl State {
     /// Record input activity: restarts the idle countdown.
     pub fn touch(&mut self) {
         self.idle_since = self.now.max(0.0);
+    }
+
+    /// Select the next destination. Returns whether anything changed, so a key handler knows
+    /// whether it consumed the key.
+    pub fn cycle_destination(&mut self) -> bool {
+        self.touch();
+        self.target.cycle()
     }
 
     fn deadline(&self) -> Option<f64> {
@@ -133,7 +219,8 @@ pub fn finish(s: &mut State, tx: &mut Tx, action: Action) {
     } else {
         action
     };
-    emit(action, &text);
+    let destination = s.target.selected_id().map(str::to_owned);
+    emit(action, &text, destination.as_deref());
     if let Some(handle) = &s.handle {
         handle.hide();
     }
@@ -145,17 +232,22 @@ pub fn finish(s: &mut State, tx: &mut Tx, action: Action) {
     tx.quit();
 }
 
-/// The one stdout line for an answer.
-fn answer_line(action: Action, text: &str) -> String {
-    match action {
-        Action::Save => json!({ "action": "save", "text": text }).to_string(),
-        Action::Discard => json!({ "action": "discard" }).to_string(),
-        Action::Rerecord => json!({ "action": "rerecord" }).to_string(),
+/// The one stdout line for an answer: `action`, `text` (save only) and, when the payload named
+/// destinations, the selected `destination` id.
+fn answer_line(action: Action, text: &str, destination: Option<&str>) -> String {
+    let mut answer = Map::new();
+    answer.insert("action".into(), json!(action.name()));
+    if action == Action::Save {
+        answer.insert("text".into(), json!(text));
     }
+    if let Some(id) = destination {
+        answer.insert("destination".into(), json!(id));
+    }
+    Value::Object(answer).to_string()
 }
 
-fn emit(action: Action, text: &str) {
-    let line = answer_line(action, text);
+fn emit(action: Action, text: &str, destination: Option<&str>) {
+    let line = answer_line(action, text, destination);
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(line.as_bytes());
     let _ = out.write_all(b"\n");
@@ -163,7 +255,7 @@ fn emit(action: Action, text: &str) {
 }
 
 /// Keys seen before the focused control (`Escape` would otherwise blur the field first, and
-/// `Ctrl+R` is never the field's to handle), so one press acts at once.
+/// `Ctrl+R` / `Ctrl+D` are never the field's to handle), so one press acts at once.
 fn card_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     s.touch();
     match ev.key {
@@ -175,6 +267,7 @@ fn card_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             finish(s, tx, Action::Rerecord);
             true
         }
+        Key::Command('d') if ev.mods.cmd => s.cycle_destination(),
         _ => false,
     }
 }
@@ -196,6 +289,7 @@ fn overlay_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             finish(s, tx, Action::Rerecord);
             true
         }
+        Key::Command('d') if ev.mods.cmd => s.cycle_destination(),
         _ => false,
     }
 }
@@ -314,19 +408,13 @@ fn parse_preview(raw: &str) -> Result<Preview, String> {
                 match item {
                     Value::String(chip) => chips.push(chip.clone()),
                     other => {
-                        return Err(format!("`chips` must be an array of strings, got {other}"))
+                        return Err(format!("`chips` must be an array of strings, got {other}"));
                     }
                 }
             }
         }
         Some(other) => return Err(format!("`chips` must be an array of strings, got {other}")),
     }
-
-    let destination = match object.get("destination") {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(name)) => name.clone(),
-        Some(other) => return Err(format!("`destination` must be a string, got {other}")),
-    };
 
     let timeout_s = match object.get("timeout_s") {
         None | Some(Value::Null) => Some(DEFAULT_TIMEOUT_S),
@@ -339,45 +427,177 @@ fn parse_preview(raw: &str) -> Result<Preview, String> {
     Ok(Preview {
         text,
         chips,
-        destination,
+        target: parse_target(object)?,
         timeout_s,
     })
+}
+
+/// Read `destinations` and `destination`.
+///
+/// With `destinations`, `destination` is the id to start on (unknown or missing → the first
+/// entry). Without it, `destination` is the old static label, shown as-is and not reported
+/// back. An empty `destinations` array hides the destination entirely.
+fn parse_target(object: &Map<String, Value>) -> Result<Target, String> {
+    let requested = match object.get("destination") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.trim()),
+        Some(other) => return Err(format!("`destination` must be a string, got {other}")),
+    };
+
+    let items = match object.get("destinations") {
+        None | Some(Value::Null) => {
+            return Ok(match requested {
+                Some(label) if !label.is_empty() => Target::Label(label.to_owned()),
+                _ => Target::None,
+            });
+        }
+        Some(Value::Array(items)) => items,
+        Some(other) => return Err(format!("`destinations` must be an array, got {other}")),
+    };
+
+    let mut options = Vec::with_capacity(items.len());
+    for item in items {
+        let entry = item
+            .as_object()
+            .ok_or_else(|| format!("each `destinations` entry must be an object, got {item}"))?;
+        let id = match entry.get("id") {
+            None | Some(Value::Null) => {
+                return Err("each `destinations` entry needs a string `id`".into());
+            }
+            Some(Value::String(id)) if !id.trim().is_empty() => id.trim().to_owned(),
+            Some(Value::String(_)) => {
+                return Err("a `destinations` entry has an empty `id`".into());
+            }
+            Some(other) => return Err(format!("destination `id` must be a string, got {other}")),
+        };
+        let label = match entry.get("label") {
+            None | Some(Value::Null) => id.clone(),
+            Some(Value::String(label)) if !label.trim().is_empty() => label.trim().to_owned(),
+            Some(Value::String(_)) => id.clone(),
+            Some(other) => {
+                return Err(format!("destination `label` must be a string, got {other}"));
+            }
+        };
+        options.push(Dest { id, label });
+    }
+
+    if options.is_empty() {
+        return Ok(Target::None);
+    }
+    let selected = requested
+        .and_then(|want| options.iter().position(|dest| dest.id == want))
+        .unwrap_or(0);
+    Ok(Target::List { options, selected })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn target_of(payload: &str) -> Target {
+        parse_preview(payload).unwrap().target
+    }
+
     #[test]
     fn parses_the_documented_payload() {
         let p = parse_preview(
-            r#"{"text":"hello \u2014 world","chips":["repo `pushnote`"],"destination":"Notecraft","timeout_s":30,"extra":1}"#,
+            r#"{"text":"hello \u2014 world","chips":["repo `pushnote`"],
+               "destinations":[{"id":"notecraft","label":"Notecraft"},{"id":"anchor","label":"Anchor"}],
+               "destination":"anchor","timeout_s":30,"extra":1}"#,
         )
         .unwrap();
         assert_eq!(p.text, "hello — world");
         assert_eq!(p.chips, vec!["repo `pushnote`".to_owned()]);
-        assert_eq!(p.destination, "Notecraft");
+        assert_eq!(p.target.label(), Some("Anchor"));
+        assert_eq!(p.target.selected_id(), Some("anchor"));
+        assert!(p.target.is_picker());
         assert_eq!(p.timeout_s, Some(30.0));
     }
 
     #[test]
     fn tolerates_missing_fields() {
         let p = parse_preview("{}").unwrap();
-        assert!(p.text.is_empty() && p.chips.is_empty() && p.destination.is_empty());
+        assert!(p.text.is_empty() && p.chips.is_empty());
+        assert_eq!(p.target, Target::None);
         assert_eq!(p.timeout_s, Some(DEFAULT_TIMEOUT_S));
         let p = parse_preview(r#"{"timeout_s":0}"#).unwrap();
         assert_eq!(p.timeout_s, None);
     }
 
     #[test]
+    fn destination_selection_falls_back_to_the_first_entry() {
+        let list = r#"[{"id":"a","label":"A"},{"id":"b","label":"B"},{"id":"c","label":"C"}]"#;
+        // Unknown id, and a missing one, both start on the first entry.
+        for payload in [
+            format!(r#"{{"destinations":{list},"destination":"nope"}}"#),
+            format!(r#"{{"destinations":{list}}}"#),
+        ] {
+            let target = target_of(&payload);
+            assert_eq!(target.selected_id(), Some("a"));
+            assert_eq!(target.label(), Some("A"));
+        }
+        // A label-less entry shows its id.
+        let target = target_of(r#"{"destinations":[{"id":"md"}]}"#);
+        assert_eq!(target.label(), Some("md"));
+    }
+
+    #[test]
+    fn cycling_wraps_around_and_needs_two_entries() {
+        let mut target = target_of(
+            r#"{"destinations":[{"id":"a","label":"A"},{"id":"b","label":"B"},{"id":"c","label":"C"}],"destination":"a"}"#,
+        );
+        assert!(target.cycle());
+        assert_eq!(target.selected_id(), Some("b"));
+        assert!(target.cycle());
+        assert_eq!(target.selected_id(), Some("c"));
+        assert!(target.cycle());
+        assert_eq!(target.selected_id(), Some("a"));
+
+        // One entry: shown, reported, but not a picker and not cyclable.
+        let mut single = target_of(r#"{"destinations":[{"id":"only","label":"Only"}]}"#);
+        assert!(!single.is_picker());
+        assert!(!single.cycle());
+        assert_eq!(single.selected_id(), Some("only"));
+        assert_eq!(single.label(), Some("Only"));
+
+        // Empty list: hidden, nothing reported.
+        let mut empty = target_of(r#"{"destinations":[],"destination":"anchor"}"#);
+        assert_eq!(empty, Target::None);
+        assert!(!empty.cycle());
+        assert_eq!(empty.selected_id(), None);
+    }
+
+    #[test]
+    fn old_payload_without_destinations_shows_a_static_label() {
+        let target = target_of(r#"{"text":"x","destination":"Notecraft"}"#);
+        assert_eq!(target, Target::Label("Notecraft".to_owned()));
+        assert!(!target.is_picker());
+        assert_eq!(target.selected_id(), None);
+        assert_eq!(
+            target_of(r#"{"text":"x","destination":"  "}"#),
+            Target::None
+        );
+    }
+
+    #[test]
     fn rejects_wrong_shapes() {
-        assert!(parse_preview("[]").is_err());
-        assert!(parse_preview("{").is_err());
-        assert!(parse_preview(r#"{"text":3}"#).is_err());
-        assert!(parse_preview(r#"{"chips":"a"}"#).is_err());
-        assert!(parse_preview(r#"{"chips":[1]}"#).is_err());
-        assert!(parse_preview(r#"{"destination":true}"#).is_err());
-        assert!(parse_preview(r#"{"timeout_s":"30"}"#).is_err());
+        for bad in [
+            "[]",
+            "{",
+            r#"{"text":3}"#,
+            r#"{"chips":"a"}"#,
+            r#"{"chips":[1]}"#,
+            r#"{"destination":true}"#,
+            r#"{"timeout_s":"30"}"#,
+            r#"{"destinations":"notecraft"}"#,
+            r#"{"destinations":[1]}"#,
+            r#"{"destinations":[{"label":"No id"}]}"#,
+            r#"{"destinations":[{"id":"","label":"Empty"}]}"#,
+            r#"{"destinations":[{"id":7}]}"#,
+            r#"{"destinations":[{"id":"a","label":7}]}"#,
+        ] {
+            assert!(parse_preview(bad).is_err(), "should reject {bad}");
+        }
     }
 
     #[test]
@@ -395,18 +615,37 @@ mod tests {
 
     #[test]
     fn answers_are_single_json_lines() {
+        let parse = |line: &str| serde_json::from_str::<Value>(line).unwrap();
         assert_eq!(
-            answer_line(Action::Save, "a \"quoted\"\nline"),
-            r#"{"action":"save","text":"a \"quoted\"\nline"}"#
+            parse(&answer_line(
+                Action::Save,
+                "a \"quoted\"\nline",
+                Some("anchor")
+            )),
+            json!({"action": "save", "text": "a \"quoted\"\nline", "destination": "anchor"})
         );
         assert_eq!(
-            answer_line(Action::Discard, "ignored"),
-            r#"{"action":"discard"}"#
+            parse(&answer_line(Action::Discard, "ignored", Some("anchor"))),
+            json!({"action": "discard", "destination": "anchor"})
         );
         assert_eq!(
-            answer_line(Action::Rerecord, "ignored"),
-            r#"{"action":"rerecord"}"#
+            parse(&answer_line(Action::Rerecord, "ignored", Some("anchor"))),
+            json!({"action": "rerecord", "destination": "anchor"})
         );
-        assert_eq!(answer_line(Action::Save, "line\nbreak").lines().count(), 1);
+        // No named destinations: the key is left out, and text only rides on a save.
+        assert_eq!(
+            parse(&answer_line(Action::Save, "hi", None)),
+            json!({"action": "save", "text": "hi"})
+        );
+        assert_eq!(
+            parse(&answer_line(Action::Discard, "hi", None)),
+            json!({"action": "discard"})
+        );
+        assert_eq!(
+            answer_line(Action::Save, "line\nbreak", None)
+                .lines()
+                .count(),
+            1
+        );
     }
 }

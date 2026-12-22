@@ -94,6 +94,20 @@ pub fn pill_edge() -> Color {
     Color::WHITE.alpha(0.055)
 }
 
+/// Destination picker pill while hovered and pressed (it looks like a chip at rest and lights
+/// up under the pointer, so it reads as clickable without shouting).
+pub fn picker_fill_hover() -> Color {
+    Color::WHITE.alpha(0.10)
+}
+
+pub fn picker_edge_hover() -> Color {
+    Color::WHITE.alpha(0.17)
+}
+
+pub fn picker_fill_press() -> Color {
+    Color::WHITE.alpha(0.13)
+}
+
 /// Keycap face and edge.
 pub fn key_fill() -> Color {
     Color::WHITE.alpha(0.065)

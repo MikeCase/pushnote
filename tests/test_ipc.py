@@ -11,7 +11,7 @@ from pushnote.config import AudioConfig, Config, PreviewConfig, STTConfig
 from pushnote.context import Context
 from pushnote.daemon import Daemon
 from pushnote.notifier import PreviewResult
-from pushnote.sinks import Receipt
+from pushnote.sinks import Receipt, register
 from pushnote.stt import SttResult
 
 
@@ -66,21 +66,38 @@ class FakeSink:
         return Receipt(id=note.id, path="/tmp/fake-output.md")
 
 
+@register("other")
+class OtherSink:
+    name = "other"
+
+    def __init__(self, cfg: dict | None = None):
+        self.cfg = cfg or {}
+        self.notes = []
+
+    def add_note(self, note):
+        self.notes.append(note)
+        return Receipt(id=note.id, path=f"/tmp/other/{note.id}.md")
+
+
 class FakeNotifier:
     def __init__(
         self,
         edited: str | None = None,
         should_save: bool = True,
         actions: list[str] | None = None,
+        selected_destination: str | None = None,
     ):
         self.popups: list[str] = []
         self.indicators = 0
         self.edits: list[tuple[str, str]] = []
         self.chips: list[list[str] | None] = []
         self.destinations: list[str] = []
+        self.destination_options: list[list[tuple[str, str]] | None] = []
+        self.default_destinations: list[str | None] = []
         self.edited = edited
         self.should_save = should_save
         self.actions = list(actions) if actions is not None else None
+        self.selected_destination = selected_destination
 
     def popup(self, message, seconds=5, title="pushnote"):
         self.popups.append(message)
@@ -89,21 +106,37 @@ class FakeNotifier:
         self.indicators += 1
 
     def edit(
-        self, title, text, prompt="", cancel_event=None, chips=None, destination=""
+        self,
+        title,
+        text,
+        prompt="",
+        cancel_event=None,
+        chips=None,
+        destination="",
+        destinations=None,
+        default_destination=None,
     ):
         self.edits.append((title, text))
         self.chips.append(chips)
         self.destinations.append(destination)
+        self.destination_options.append(destinations)
+        self.default_destinations.append(default_destination)
+
+        def result(action: str, edited_text: str) -> PreviewResult:
+            return PreviewResult(
+                action, edited_text, destination=self.selected_destination
+            )
+
         if self.actions:
             action = self.actions.pop(0)
             if action == "save":
                 edited = self.edited if self.edited is not None else text
-                return PreviewResult("save", edited)
-            return PreviewResult(action, "")
+                return result("save", edited)
+            return result(action, "")
         if not self.should_save:
-            return PreviewResult("discard", "")
+            return result("discard", "")
         edited = self.edited if self.edited is not None else text
-        return PreviewResult("save", edited)
+        return result("save", edited)
 
 
 class BlockingNotifier(FakeNotifier):
@@ -113,7 +146,15 @@ class BlockingNotifier(FakeNotifier):
         self.saw_cancel = threading.Event()
 
     def edit(
-        self, title, text, prompt="", cancel_event=None, chips=None, destination=""
+        self,
+        title,
+        text,
+        prompt="",
+        cancel_event=None,
+        chips=None,
+        destination="",
+        destinations=None,
+        default_destination=None,
     ):
         self.edits.append((title, text))
         self.entered.set()
@@ -123,17 +164,27 @@ class BlockingNotifier(FakeNotifier):
         return PreviewResult("discard", "")
 
 
-def make_daemon(tmp_path, *, notifier=None, stt_text="fake transcript", edited=None):
-    cfg = Config(
-        sink="fake",
-        sinks={"fake": {}},
-        audio=AudioConfig(),
-        stt=STTConfig(),
-        preview=PreviewConfig(mode="auto", timeout_s=1.0),
-    )
+def make_daemon(
+    tmp_path,
+    *,
+    notifier=None,
+    stt_text="fake transcript",
+    edited=None,
+    cfg=None,
+    sink=None,
+):
+    if cfg is None:
+        cfg = Config(
+            sink="fake",
+            sinks={"fake": {}},
+            audio=AudioConfig(),
+            stt=STTConfig(),
+            preview=PreviewConfig(mode="auto", timeout_s=1.0),
+        )
+        if sink is None:
+            sink = FakeSink()
     audio = FakeAudio(tmp_path / "fake.wav")
     stt = FakeSTT(stt_text)
-    sink = FakeSink()
     notifier = notifier or FakeNotifier(edited=edited)
     sock = tmp_path / "run" / "pushnote.sock"
     daemon = Daemon(
@@ -227,6 +278,11 @@ def test_ipc_round_trip_toggle_transcribe_save_last(env):
         ["repo pushnote", "branch main", "file cli.py", "app Code"]
     ]
     assert env["notifier"].destinations == ["Fake"]
+    options = env["notifier"].destination_options[0]
+    assert options is not None
+    assert options[0] == ("fake", "Fake")
+    assert ("markdown", "Markdown") in options
+    assert env["notifier"].default_destinations[0] == "fake"
 
     last = call(sock, "last")
     assert last["ok"]
@@ -237,6 +293,76 @@ def test_ipc_round_trip_toggle_transcribe_save_last(env):
     saved = json.loads((env["state_dir"] / "last.json").read_text(encoding="utf-8"))
     assert saved["text"] == "fake transcript"
     assert saved["sink"] == "fake"
+
+
+def test_ipc_routes_note_to_chosen_destination(tmp_path):
+    notifier = FakeNotifier(selected_destination="other")
+    cfg = Config(
+        sink="markdown",
+        sinks={"markdown": {"dir": str(tmp_path / "daily")}, "other": {}},
+        audio=AudioConfig(),
+        stt=STTConfig(),
+        preview=PreviewConfig(mode="auto", timeout_s=1.0),
+    )
+    e = make_daemon(tmp_path, notifier=notifier, cfg=cfg)
+    try:
+        sock = e["sock"]
+        assert call(sock, "toggle")["action"] == "start"
+        assert e["audio"].started.wait(1.0)
+        time.sleep(0.35)
+        assert call(sock, "toggle")["action"] == "stop"
+        assert wait_for(lambda: call(sock, "status")["last"] is not None)
+
+        status = call(sock, "status")
+        assert status["last"]["sink"] == "other"
+        assert status["outbox"] == {"pending": 0, "delivered": 1, "failed": 0}
+        last = call(sock, "last")
+        assert last["note"]["sink"] == "other"
+        assert last["note"]["where"]["path"].startswith("/tmp/other/")
+        saved = json.loads((e["state_dir"] / "last.json").read_text(encoding="utf-8"))
+        assert saved["sink"] == "other"
+
+        entries = e["daemon"].outbox.list()
+        assert len(entries) == 1
+        assert entries[0].sink == "other"
+        assert entries[0].status == "delivered"
+        other = e["daemon"].router.get("other")
+        assert isinstance(other, OtherSink)
+        assert len(other.notes) == 1
+        assert other.notes[0].text == "fake transcript"
+        assert not (tmp_path / "daily").exists()
+
+        options = notifier.destination_options[0]
+        assert options is not None
+        assert options[0] == ("markdown", "Markdown")
+        assert ("other", "Other") in options
+        assert ("anchor", "Anchor") in options
+        assert ("notecraft", "Notecraft") in options
+        assert notifier.default_destinations[0] == "markdown"
+    finally:
+        e["daemon"].stop()
+
+
+def test_ipc_invalid_or_missing_destination_falls_back_to_configured(tmp_path):
+    for index, selected in enumerate(("not-a-sink", None)):
+        notifier = FakeNotifier(selected_destination=selected)
+        case = tmp_path / f"case-{index}"
+        e = make_daemon(case, notifier=notifier)
+        try:
+            sock = e["sock"]
+            assert call(sock, "toggle")["action"] == "start"
+            assert e["audio"].started.wait(1.0)
+            time.sleep(0.35)
+            assert call(sock, "toggle")["action"] == "stop"
+            assert wait_for(lambda: call(sock, "status")["last"] is not None)
+            assert len(e["sink"].notes) == 1
+            entries = e["daemon"].outbox.list()
+            assert len(entries) == 1
+            assert entries[0].sink == "fake"
+            assert entries[0].status == "delivered"
+            assert call(sock, "last")["note"]["sink"] == "fake"
+        finally:
+            e["daemon"].stop()
 
 
 def test_ipc_preview_edit_is_saved(tmp_path):

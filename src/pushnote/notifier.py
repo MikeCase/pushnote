@@ -87,14 +87,26 @@ def resolve_overlay_bin(overlay_bin: str = "") -> str | None:
 
 @dataclass
 class PreviewResult:
-    """Outcome of a preview: ``action`` is save, discard, or rerecord."""
+    """Outcome of a preview: ``action`` is save, discard, or rerecord.
+
+    ``destination`` is the selected sink id reported by the overlay picker,
+    or ``None`` when no picker was shown / nothing was reported.
+    """
 
     action: str = "save"
     text: str = ""
+    destination: str | None = None
 
     @property
     def should_save(self) -> bool:
         return self.action == "save"
+
+
+def _parse_destination(obj: dict) -> str | None:
+    value = obj.get("destination")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
 
 
 def parse_overlay_output(output: str) -> PreviewResult | None:
@@ -109,17 +121,18 @@ def parse_overlay_output(output: str) -> PreviewResult | None:
     if not isinstance(obj, dict):
         return None
     action = obj.get("action")
+    destination = _parse_destination(obj)
     if action == "discard":
-        return PreviewResult("discard", "")
+        return PreviewResult("discard", "", destination)
     if action == "rerecord":
-        return PreviewResult("rerecord", "")
+        return PreviewResult("rerecord", "", destination)
     if action == "save":
         text = obj.get("text", "")
         if not isinstance(text, str):
             return None
         if not text.strip():
-            return PreviewResult("discard", "")
-        return PreviewResult("save", text)
+            return PreviewResult("discard", "", destination)
+        return PreviewResult("save", text, destination)
     return None
 
 
@@ -210,8 +223,13 @@ class Notifier:
         cancel_event: threading.Event | None = None,
         chips: list[str] | None = None,
         destination: str = "",
+        destinations: list[tuple[str, str]] | None = None,
+        default_destination: str | None = None,
     ) -> PreviewResult:
-        """Show the preview and return a PreviewResult(action, text).
+        """Show the preview and return a PreviewResult(action, text, destination).
+
+        ``destinations`` is the picker's ``(id, label)`` list; ``destination``
+        remains the old static label used when no picker is supplied.
 
         mode "overlay": overlay, else kdialog, else save as-is.
         mode "auto": overlay if found, else kdialog, else save as-is.
@@ -233,7 +251,14 @@ class Notifier:
 
         if self.overlay_bin:
             return self._edit_overlay(
-                title, text, prompt, cancel_event, chips or [], destination
+                title,
+                text,
+                prompt,
+                cancel_event,
+                chips or [],
+                destination,
+                destinations or [],
+                default_destination,
             )
 
         if mode == "overlay":
@@ -313,17 +338,38 @@ class Notifier:
     # Rune overlay path
     # ------------------------------------------------------------------
 
-    def _overlay_payload(self, text: str, chips: list[str], destination: str) -> dict:
+    def _overlay_payload(
+        self,
+        text: str,
+        chips: list[str],
+        destination: str,
+        destinations: list[tuple[str, str]] | None = None,
+        default_destination: str | None = None,
+    ) -> dict:
         timeout = self.timeout_s
         timeout_value: int | float = (
             int(timeout) if float(timeout).is_integer() else timeout
         )
-        return {
+        payload: dict = {
             "text": text,
             "chips": list(chips),
-            "destination": destination,
             "timeout_s": timeout_value,
         }
+        options = [
+            (str(sink_id), str(label))
+            for sink_id, label in (destinations or [])
+            if str(sink_id)
+        ]
+        if options:
+            ids = [sink_id for sink_id, _ in options]
+            chosen = default_destination if default_destination in ids else ids[0]
+            payload["destinations"] = [
+                {"id": sink_id, "label": label or sink_id} for sink_id, label in options
+            ]
+            payload["destination"] = chosen
+        else:
+            payload["destination"] = destination
+        return payload
 
     def _overlay_fallback(
         self,
@@ -346,8 +392,12 @@ class Notifier:
         cancel_event: threading.Event | None,
         chips: list[str],
         destination: str,
+        destinations: list[tuple[str, str]] | None = None,
+        default_destination: str | None = None,
     ) -> PreviewResult:
-        payload = self._overlay_payload(text, chips, destination)
+        payload = self._overlay_payload(
+            text, chips, destination, destinations, default_destination
+        )
         focus_win = focus.capture_active_window()
         try:
             try:

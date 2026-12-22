@@ -82,14 +82,23 @@ class StubNotifier:
         cancel_event=None,
         chips=None,
         destination: str = "",
+        destinations: list[tuple[str, str]] | None = None,
+        default_destination: str | None = None,
     ):
         from .notifier import PreviewResult
 
         self.log.info(
-            "preview title=%r text_len=%d chips=%s destination=%r",
+            "preview title=%r text_len=%d chips=%s destination=%r "
+            "destinations=%s default=%r",
             title,
             len(text),
             chips or [],
             destination,
+            [sink_id for sink_id, _ in (destinations or [])],
+            default_destination,
         )
-        return PreviewResult("save", text)
+        return PreviewResult(
+            "save",
+            text,
+            destination=default_destination if default_destination else None,
+        )

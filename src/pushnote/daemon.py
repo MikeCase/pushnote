@@ -99,6 +99,18 @@ class Daemon:
     def _last_path(self) -> Path:
         return self.state_dir / "last.json"
 
+    def _available_destinations(self) -> list[tuple[str, str]]:
+        """Picker options: configured sink first, then registry sinks sorted."""
+        names = list(available_sinks())
+        configured = self.cfg.sink
+        if configured and configured not in names:
+            names.insert(0, configured)
+        ordered: list[str] = []
+        if configured and configured in names:
+            ordered.append(configured)
+        ordered.extend(name for name in names if name != configured)
+        return [(name, destination_label(name)) for name in ordered]
+
     def _load_last(self) -> dict | None:
         try:
             raw = json.loads(self._last_path().read_text(encoding="utf-8"))
@@ -565,6 +577,7 @@ class Daemon:
                 self._delete(rec.path)
                 return
 
+            destinations = self._available_destinations()
             result = self.notifier.edit(
                 preview_title(context),
                 text,
@@ -572,6 +585,8 @@ class Daemon:
                 cancel_ev,
                 chips=context_chips(context),
                 destination=destination_label(self.cfg.sink),
+                destinations=destinations,
+                default_destination=self.cfg.sink,
             )
             if self._aborted(attempt, cancel_ev):
                 self._delete(rec.path)
@@ -605,8 +620,12 @@ class Daemon:
                 text=final_text,
                 context=context,
             )
+            chosen = getattr(result, "destination", None)
+            valid_sinks = {name for name, _ in destinations}
+            if not isinstance(chosen, str) or chosen not in valid_sinks:
+                chosen = self.cfg.sink
             try:
-                entry_id = self.outbox.enqueue(note, self.cfg.sink)
+                entry_id = self.outbox.enqueue(note, chosen)
             except Exception as exc:  # noqa: BLE001
                 self.log.exception("outbox enqueue failed: %s", exc)
                 self._finish_idle(attempt)
@@ -617,7 +636,7 @@ class Daemon:
                 self._delete(rec.path)
             self.log.info(
                 "queued sink=%s entry=%d text_len=%d",
-                self.cfg.sink,
+                chosen,
                 entry_id,
                 len(final_text),
             )

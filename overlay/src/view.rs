@@ -5,8 +5,8 @@
 //! inside the window; the margin around the card is transparent and takes no pointer input.
 
 use rune::{
-    auto_grow, col, el, row, spacer, text, text_input, Color, Cursor, Cx, El, SelectionStyle,
-    Transition, Tx,
+    auto_grow, col, el, icon, row, spacer, text, text_input, Color, Cursor, Cx, El, Icon,
+    SelectionStyle, Transition, Tx,
 };
 
 use crate::theme as t;
@@ -14,7 +14,7 @@ use crate::{Action, State};
 
 /// Card size (points) and the transparent room around it inside the overlay window:
 /// `(side, top, bottom)`.
-pub const CARD_SIZE: (f32, f32) = (560.0, 264.0);
+pub const CARD_SIZE: (f32, f32) = (640.0, 264.0);
 pub const SHADOW_PAD: (f32, f32, f32) = (26.0, 18.0, 40.0);
 
 /// Room for two rows of context chips; anything beyond is clipped.
@@ -22,6 +22,17 @@ const CHIPS_MAX_H: f32 = 24.0 * 2.0 + 6.0;
 /// Longest a chip's key and value can grow before they elide, so one chip can't swallow a row.
 const CHIP_KEY_MAX_W: f32 = 96.0;
 const CHIP_VALUE_MAX_W: f32 = 128.0;
+/// Longest the destination label grows before it elides.
+const DEST_LABEL_MAX_W: f32 = 190.0;
+/// Space between shortcut hints in the footer.
+const HINT_GAP: f32 = 14.0;
+
+/// A small down chevron after the destination label: "this cycles".
+const CHEVRON: Icon = Icon {
+    name: "chevron-down",
+    view: 16.0,
+    body: r#"<path d="M 4 6.25 L 8 10.25 L 12 6.25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 pub fn window_size() -> (f32, f32) {
     (
@@ -90,7 +101,7 @@ fn card(s: &State) -> El {
 
     card.child(el().key("rule").w_full().h(1.0).fill(t::separator()))
         .child(el().h(11.0))
-        .child(footer())
+        .child(footer(s))
 }
 
 /// A small lit dot: the "voice captured" tally.
@@ -112,29 +123,69 @@ fn header(s: &State) -> El {
     let mut head = row()
         .key("header")
         .w_full()
-        .h(18.0)
+        .h(24.0)
         .items_center()
         .gap(8.0)
         .child(tally())
         .child(text("Voice note").font(t::EYEBROW).color(t::ink_muted()))
         .child(spacer());
 
-    let destination = s.destination.trim();
-    if !destination.is_empty() {
-        head = head.child(
-            row()
-                .key("destination")
-                .items_center()
-                .gap(5.0)
-                .child(text("→").font(t::ARROW).color(t::amber()))
-                .child(
-                    text(destination.to_owned())
-                        .font(t::DESTINATION)
-                        .color(t::ink_soft()),
-                ),
-        );
+    if let Some(label) = s.target.label() {
+        head = head.child(if s.target.is_picker() {
+            destination_pill(label)
+        } else {
+            static_destination(label)
+        });
     }
     head
+}
+
+/// One destination, or a label from a payload that offered no choices: plain text.
+fn static_destination(label: &str) -> El {
+    row()
+        .key("destination")
+        .items_center()
+        .gap(5.0)
+        .child(text("→").font(t::ARROW).color(t::amber()))
+        .child(
+            text(label.to_owned())
+                .font(t::DESTINATION)
+                .color(t::ink_soft())
+                .max_w(DEST_LABEL_MAX_W)
+                .truncate(),
+        )
+}
+
+/// Two or more destinations: the current one as a pill. A click (or Ctrl+D) selects the next.
+fn destination_pill(label: &str) -> El {
+    el().key("destination")
+        .role("button")
+        .label(format!("Destination: {label}. Activate to change."))
+        .hit()
+        .h(24.0)
+        .px(9.0)
+        .radius(12.0)
+        .items_center()
+        .gap(5.0)
+        .fill(t::pill())
+        .border(1.0, t::pill_edge())
+        .hover_fill(t::picker_fill_hover())
+        .hover_border(t::picker_edge_hover())
+        .press_fill(t::picker_fill_press())
+        .cursor(Cursor::Pointer)
+        .press_scale(0.97)
+        .on_press(|s: &mut State, _tx: &mut Tx| {
+            s.cycle_destination();
+        })
+        .child(text("→").font(t::ARROW).color(t::amber()))
+        .child(
+            text(label.to_owned())
+                .font(t::DESTINATION)
+                .color(t::ink())
+                .max_w(DEST_LABEL_MAX_W)
+                .truncate(),
+        )
+        .child(icon(&CHEVRON, 10.0).key("chevron").color(t::ink_muted()))
 }
 
 fn transcript(s: &State) -> El {
@@ -221,21 +272,24 @@ fn hint(keys: &[&'static str], label: &'static str) -> El {
     group.child(text(label).font(t::HINT).color(t::ink_muted()).ml(3.0))
 }
 
-fn footer() -> El {
+fn footer(s: &State) -> El {
+    let mut hints = row()
+        .key("hints")
+        .items_center()
+        .gap(HINT_GAP)
+        .child(hint(&["Enter"], "save"))
+        .child(hint(&["Esc"], "discard"))
+        .child(hint(&["Ctrl", "R"], "re-record"));
+    if s.target.is_picker() {
+        hints = hints.child(hint(&["Ctrl", "D"], "destination"));
+    }
+
     row()
         .key("footer")
         .w_full()
         .h(34.0)
         .items_center()
-        .child(
-            row()
-                .key("hints")
-                .items_center()
-                .gap(14.0)
-                .child(hint(&["Enter"], "save"))
-                .child(hint(&["Esc"], "discard"))
-                .child(hint(&["Ctrl", "R"], "re-record")),
-        )
+        .child(hints)
         .child(spacer())
         .child(ghost_button("discard", "Discard", Action::Discard))
         .child(el().w(8.0))
