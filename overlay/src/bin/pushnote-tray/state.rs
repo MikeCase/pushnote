@@ -5,8 +5,15 @@ use std::sync::mpsc::Sender;
 
 use serde_json::Value;
 
-use crate::config_model::{Draft, Field, Problem};
-use crate::model::{ConfigBundle, DaemonStatus, Meta};
+use crate::config_model::{
+    Draft, Field, Problem, SPEECH_THRESHOLD_MAX, SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP,
+    snap_speech_threshold, speech_threshold_slider_value,
+};
+use crate::hotkey;
+use crate::model::{
+    ConfigBundle, DaemonStatus, DownloadJob, DownloadState, HotkeyStatus, Meta, ModelStatus,
+    SttModels, selected_model_status,
+};
 
 /// Work for the background thread that owns the daemon socket.
 pub enum Job {
@@ -15,23 +22,39 @@ pub enum Job {
     Reload,
     Save(Value),
     Retry,
+    /// Ask the daemon which Whisper models are cached (`stt.models`).
+    FetchSttModels,
+    /// Start downloading `model` into the daemon's cache (`stt.download`).
+    DownloadModel(String),
+    /// The global shortcut was pressed: send `{"cmd":"toggle"}` to the daemon.
+    Toggle,
+    /// The X11 shortcut listener's grab state changed.
+    HotkeyStatus(HotkeyStatus),
 }
 
 /// The settings window's sidebar sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pane {
     Apps,
+    Hotkey,
     Audio,
     Stt,
     Preview,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 4] = [Pane::Apps, Pane::Audio, Pane::Stt, Pane::Preview];
+    pub const ALL: [Pane; 5] = [
+        Pane::Apps,
+        Pane::Hotkey,
+        Pane::Audio,
+        Pane::Stt,
+        Pane::Preview,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Pane::Apps => "apps",
+            Pane::Hotkey => "hotkey",
             Pane::Audio => "audio",
             Pane::Stt => "stt",
             Pane::Preview => "preview",
@@ -41,6 +64,7 @@ impl Pane {
     pub fn title(self) -> &'static str {
         match self {
             Pane::Apps => "Notes apps",
+            Pane::Hotkey => "Hotkey",
             Pane::Audio => "Audio",
             Pane::Stt => "Speech to text",
             Pane::Preview => "Preview & outbox",
@@ -50,6 +74,7 @@ impl Pane {
     pub fn blurb(self) -> &'static str {
         match self {
             Pane::Apps => "Where notes go, and which apps the preview can offer.",
+            Pane::Hotkey => "The global shortcut that starts, stops and cancels a recording.",
             Pane::Audio => "How pushnote listens to your microphone.",
             Pane::Stt => "The Whisper model that turns recordings into text.",
             Pane::Preview => "How transcripts are confirmed, and how failed saves are retried.",
@@ -63,6 +88,27 @@ pub enum SaveState {
     Saving,
     Saved,
     Failed(String),
+}
+
+/// The Hotkey pane's "Record shortcut" capture.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HotkeyCapture {
+    pub active: bool,
+    /// Why the last key wasn't accepted ("Include Ctrl, Alt, Shift or Meta."), if it wasn't.
+    pub hint: Option<String>,
+}
+
+/// The Speech to text pane's model cache and download state, filled by the worker.
+#[derive(Clone, Debug, Default)]
+pub struct SttState {
+    /// The last `stt.models` reply.
+    pub data: Option<SttModels>,
+    /// Why the last `stt.models` check failed, if it did.
+    pub fetch_error: Option<String>,
+    /// Why the last `stt.download` request was refused or failed, if it was.
+    pub download_error: Option<String>,
+    /// Model id of a download request the worker hasn't answered yet.
+    pub requesting: Option<String>,
 }
 
 pub struct State {
@@ -82,6 +128,10 @@ pub struct State {
     pub loading: bool,
     pub save: SaveState,
     pub field_errors: Vec<(Problem, String)>,
+    pub stt: SttState,
+    pub hotkey_capture: HotkeyCapture,
+    /// The tray's global shortcut grab state, as last reported by the X11 listener.
+    pub hotkey_status: HotkeyStatus,
 }
 
 impl State {
@@ -99,6 +149,9 @@ impl State {
             loading: false,
             save: SaveState::Idle,
             field_errors: Vec::new(),
+            stt: SttState::default(),
+            hotkey_capture: HotkeyCapture::default(),
+            hotkey_status: HotkeyStatus::Unknown,
         }
     }
 
@@ -183,6 +236,180 @@ impl State {
         self.edited();
     }
 
+    // ---------------------------------------------------------------- speech threshold
+
+    /// Set the speech threshold from the slider (snapped to the 10-unit step) or the keyboard.
+    pub fn set_speech_threshold(&mut self, value: i64) {
+        let value = snap_speech_threshold(value);
+        let text = value.to_string();
+        if self.draft.speech_threshold.text != text {
+            self.draft.speech_threshold.replace_text(text);
+            self.edited();
+        }
+    }
+
+    /// Left/Right or Up/Down (one step) and Page Up/Page Down (ten steps) on the slider.
+    pub fn nudge_speech_threshold(&mut self, delta: i32) {
+        let current = speech_threshold_slider_value(&self.draft.speech_threshold.text);
+        self.set_speech_threshold(current + i64::from(delta) * SPEECH_THRESHOLD_STEP);
+    }
+
+    /// Home/End on the slider: the bottom or the top of the range.
+    pub fn limit_speech_threshold(&mut self, max: bool) {
+        self.set_speech_threshold(if max {
+            SPEECH_THRESHOLD_MAX
+        } else {
+            SPEECH_THRESHOLD_MIN
+        });
+    }
+
+    // ---------------------------------------------------------------- speech models
+
+    /// Switch panes; showing Speech to text asks the worker for fresh model cache state.
+    pub fn show_pane(&mut self, pane: Pane) {
+        self.cancel_hotkey_capture();
+        self.pane = pane;
+        if pane == Pane::Stt {
+            self.request_stt_models();
+        }
+    }
+
+    // ---------------------------------------------------------------- hotkey
+
+    /// Start "Record shortcut": the next key chord with a modifier becomes the shortcut.
+    pub fn start_hotkey_capture(&mut self) {
+        self.hotkey_capture = HotkeyCapture {
+            active: true,
+            hint: None,
+        };
+    }
+
+    pub fn cancel_hotkey_capture(&mut self) {
+        self.hotkey_capture = HotkeyCapture::default();
+    }
+
+    /// The Record shortcut button: start capturing, or cancel while capturing.
+    pub fn toggle_hotkey_capture(&mut self) {
+        if self.hotkey_capture.active {
+            self.cancel_hotkey_capture();
+        } else {
+            self.start_hotkey_capture();
+        }
+    }
+
+    /// Clear: disable the shortcut (an empty accelerator).
+    pub fn clear_hotkey(&mut self) {
+        self.hotkey_capture = HotkeyCapture::default();
+        if !self.draft.hotkey_toggle.text.is_empty() {
+            self.draft.hotkey_toggle.replace_text("");
+            self.edited();
+        }
+    }
+
+    /// A key pressed while capturing. A chord needs at least one modifier; a bare key leaves a
+    /// hint and keeps capturing.
+    pub fn record_hotkey(&mut self, mods: hotkey::Mods, key: &str) {
+        if !self.hotkey_capture.active {
+            return;
+        }
+        if mods.is_empty() {
+            self.hotkey_capture.hint = Some(hotkey::NEEDS_MODIFIER_HINT.to_owned());
+            return;
+        }
+        match hotkey::format(mods, key) {
+            Some(accelerator) => {
+                self.draft.hotkey_toggle.replace_text(accelerator);
+                self.hotkey_capture = HotkeyCapture::default();
+                self.edited();
+            }
+            None => {
+                self.hotkey_capture.hint =
+                    Some("That key can't be used. Press another.".to_owned());
+            }
+        }
+    }
+
+    /// The X11 listener reported a new grab state.
+    pub fn on_hotkey_status(&mut self, status: HotkeyStatus) {
+        self.hotkey_status = status;
+    }
+
+    pub fn request_stt_models(&mut self) {
+        let _ = self.jobs.send(Job::FetchSttModels);
+    }
+
+    /// The worker's answer to `stt.models`.
+    pub fn on_stt_models(&mut self, result: Result<SttModels, String>) {
+        match result {
+            Ok(models) => {
+                self.stt.data = Some(models);
+                self.stt.fetch_error = None;
+            }
+            Err(error) => self.stt.fetch_error = Some(format!("Couldn't check models: {error}")),
+        }
+    }
+
+    /// Whether a model's files are cached (or its download just finished).
+    pub fn stt_cached(&self, id: &str) -> bool {
+        self.stt.data.as_ref().is_some_and(|data| data.is_cached(id))
+    }
+
+    /// The selected model's cache / download status.
+    pub fn stt_status(&self, selected: &str) -> ModelStatus {
+        selected_model_status(self.stt.data.as_ref(), selected)
+    }
+
+    /// The download job that is still running, if any.
+    pub fn stt_active_job(&self) -> Option<&DownloadJob> {
+        self.stt
+            .data
+            .as_ref()?
+            .job
+            .as_ref()
+            .filter(|job| job.state == DownloadState::Downloading)
+    }
+
+    /// Whether the Download button is live for `selected`.
+    pub fn stt_can_download(&self, selected: &str) -> bool {
+        let selected = selected.trim();
+        self.stt.data.is_some()
+            && self.stt_status(selected) == ModelStatus::NotDownloaded
+            && self.stt_active_job().is_none()
+            && self.stt.requesting.is_none()
+    }
+
+    /// The Download button: ask the worker to fetch the selected model into the cache.
+    pub fn request_download(&mut self, model: &str) {
+        let model = model.trim();
+        if !self.stt_can_download(model) {
+            return;
+        }
+        self.stt.requesting = Some(model.to_owned());
+        self.stt.download_error = None;
+        let _ = self.jobs.send(Job::DownloadModel(model.to_owned()));
+    }
+
+    /// The worker's answer to `stt.download`: the accepted job, or why it couldn't start.
+    pub fn on_download_result(&mut self, _model: &str, result: Result<DownloadJob, String>) {
+        self.stt.requesting = None;
+        match result {
+            Ok(job) => {
+                self.stt.download_error = None;
+                if let Some(data) = self.stt.data.as_mut() {
+                    if job.state == DownloadState::Done {
+                        for entry in &mut data.models {
+                            if entry.id == job.model {
+                                entry.cached = true;
+                            }
+                        }
+                    }
+                    data.job = Some(job);
+                }
+            }
+            Err(error) => self.stt.download_error = Some(error),
+        }
+    }
+
     // ---------------------------------------------------------------- daemon events
 
     pub fn on_status(&mut self, status: DaemonStatus) {
@@ -220,12 +447,17 @@ impl State {
         self.loaded = Some(config);
         self.field_errors.clear();
         self.add_open = false;
+        self.stt.requesting = None;
+        self.stt.fetch_error = None;
+        self.stt.download_error = None;
+        self.hotkey_capture = HotkeyCapture::default();
     }
 
     pub fn request_reload(&mut self) {
         if self.loading {
             return;
         }
+        self.cancel_hotkey_capture();
         self.loading = true;
         self.load_error = None;
         self.field_errors.clear();
@@ -238,6 +470,7 @@ impl State {
 
     /// Save (button or Ctrl+S): check the draft, then hand the full config to the worker.
     pub fn request_save(&mut self) {
+        self.cancel_hotkey_capture();
         if self.loading || matches!(self.save, SaveState::Saving) || !self.is_dirty() {
             return;
         }
@@ -269,9 +502,10 @@ mod tests {
         ConfigBundle {
             config: json!({
                 "sink": "notecraft",
-                "audio": {"source": "", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "startup_skip_s": 0.6},
+                "audio": {"source": "", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "keep_dir": "~/.local/share/pushnote/audio", "startup_skip_s": 0.6},
                 "stt": {"model": "small", "device": "cuda", "compute_type": "float16", "language": "en"},
                 "preview": {"mode": "overlay", "timeout_s": 30.0, "overlay_bin": ""},
+                "hotkey": {"toggle": "Ctrl+Alt+N"},
                 "outbox": {"poll_seconds": 2.0, "backoff_s": [5, 15]},
                 "sinks": {
                     "notecraft": {"type": "notecraft", "label": "Notecraft", "enabled": true, "notebook": "Pushnote", "section": "Daily", "notebooks": "", "page_format": "cmgfm"},
@@ -457,6 +691,289 @@ mod tests {
         );
         state.request_save();
         assert_eq!(state.sinks_error(), Some("Add at least one notes app."));
+    }
+
+    fn stt_reply(job: Option<&str>, cached_medium: bool) -> SttModels {
+        let job = job.unwrap_or("null");
+        SttModels::from_reply(&json!({
+            "ok": true,
+            "models": [
+                {"id": "large-v3-turbo", "cached": true},
+                {"id": "medium", "cached": cached_medium},
+            ],
+            "job": serde_json::from_str::<Value>(job).unwrap(),
+            "download_dir": "/home/me/.cache/huggingface/hub",
+        }))
+        .expect("stt reply")
+    }
+
+    #[test]
+    fn speech_threshold_moves_through_the_slider_and_marks_dirty() {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        assert!(!state.is_dirty());
+        state.set_speech_threshold(350);
+        assert_eq!(state.draft.speech_threshold.text, "350");
+        assert!(!state.is_dirty(), "same value is not an edit");
+
+        state.set_speech_threshold(1207);
+        assert_eq!(state.draft.speech_threshold.text, "1210", "snapped to the step");
+        assert!(state.is_dirty());
+
+        state.nudge_speech_threshold(1);
+        assert_eq!(state.draft.speech_threshold.text, "1220");
+        state.nudge_speech_threshold(-3);
+        assert_eq!(state.draft.speech_threshold.text, "1190");
+        state.limit_speech_threshold(true);
+        assert_eq!(state.draft.speech_threshold.text, "2000");
+        state.nudge_speech_threshold(1);
+        assert_eq!(state.draft.speech_threshold.text, "2000", "clamped at the top");
+        state.limit_speech_threshold(false);
+        assert_eq!(state.draft.speech_threshold.text, "0");
+        state.nudge_speech_threshold(-1);
+        assert_eq!(state.draft.speech_threshold.text, "0", "clamped at zero");
+
+        // An out-of-range or unreadable field still moves sensibly from the slider.
+        state.draft.speech_threshold.replace_text("9999");
+        state.nudge_speech_threshold(-1);
+        assert_eq!(state.draft.speech_threshold.text, "1990");
+        state.draft.speech_threshold.replace_text("soon");
+        state.nudge_speech_threshold(1);
+        assert_eq!(
+            state.draft.speech_threshold.text, "360",
+            "an invalid field steps from the default"
+        );
+
+        // The saved payload carries the new integer.
+        state.set_speech_threshold(640);
+        state.draft.keep_audio = true;
+        state.draft.keep_dir.replace_text("~/Recordings/pushnote");
+        state.request_save();
+        let Job::Save(config) = _rx.try_recv().expect("save job") else {
+            panic!("expected a Save job");
+        };
+        assert_eq!(config["audio"]["speech_threshold"], 640);
+        assert_eq!(config["audio"]["keep_audio"], true);
+        assert_eq!(config["audio"]["keep_dir"], "~/Recordings/pushnote");
+    }
+
+    #[test]
+    fn stt_models_flow_tracks_cache_and_downloads() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        // Selecting the STT pane asks the worker for the cache list.
+        state.show_pane(Pane::Stt);
+        assert!(matches!(rx.try_recv(), Ok(Job::FetchSttModels)));
+
+        state.on_stt_models(Ok(stt_reply(None, false)));
+        assert_eq!(state.stt_status("large-v3-turbo"), ModelStatus::Downloaded);
+        assert_eq!(state.stt_status("medium"), ModelStatus::NotDownloaded);
+        assert_eq!(state.stt_status("custom-tiny"), ModelStatus::NotDownloaded);
+        assert!(state.stt_cached("large-v3-turbo"));
+        assert!(!state.stt_cached("medium"));
+        assert!(state.stt_can_download("medium"));
+        assert!(!state.stt_can_download("large-v3-turbo"), "cached models need no download");
+        assert!(!state.stt_can_download(""), "an empty model can't be downloaded");
+
+        // Clicking Download sends the job once and blocks a second press while it is in flight.
+        state.request_download("medium");
+        let Job::DownloadModel(model) = rx.try_recv().expect("download job") else {
+            panic!("expected a DownloadModel job");
+        };
+        assert_eq!(model, "medium");
+        assert_eq!(state.stt.requesting.as_deref(), Some("medium"));
+        assert!(!state.stt_can_download("medium"), "no double click");
+        state.request_download("medium");
+        assert!(rx.try_recv().is_err(), "still only one request");
+
+        // The daemon accepts: downloading starts; polling brings the same state back.
+        state.on_download_result(
+            "medium",
+            Ok(DownloadJob {
+                model: "medium".into(),
+                state: DownloadState::Downloading,
+                error: None,
+            }),
+        );
+        assert_eq!(state.stt.requesting, None);
+        assert_eq!(state.stt_status("medium"), ModelStatus::Downloading);
+        assert_eq!(
+            state.stt_status("custom-tiny"),
+            ModelStatus::NotDownloaded,
+            "switching models while a download runs keeps each status straight"
+        );
+        assert!(!state.stt_can_download("custom-tiny"), "one download at a time");
+        assert_eq!(state.stt_active_job().map(|job| job.model.as_str()), Some("medium"));
+
+        // An already-running refusal is shown without losing the model list.
+        state.on_download_result("custom-tiny", Err("a download is already running (medium)".into()));
+        assert_eq!(
+            state.stt.download_error.as_deref(),
+            Some("a download is already running (medium)")
+        );
+        state.on_stt_models(Ok(stt_reply(
+            Some(r#"{"model": "medium", "state": "downloading", "error": null}"#),
+            false,
+        )));
+        assert_eq!(
+            state.stt.download_error.as_deref(),
+            Some("a download is already running (medium)"),
+            "a good cache check doesn't wipe the last download refusal"
+        );
+
+        // The job finishes: the poll shows the model cached and no job running.
+        state.on_stt_models(Ok(stt_reply(
+            Some(r#"{"model": "medium", "state": "done", "error": null}"#),
+            true,
+        )));
+        assert_eq!(state.stt_status("medium"), ModelStatus::Downloaded);
+        assert!(state.stt_active_job().is_none());
+        assert!(state.stt_can_download("custom-tiny"));
+
+        // A failed job re-enables the Download button and keeps the message.
+        state.on_stt_models(Ok(stt_reply(
+            Some(r#"{"model": "custom-tiny", "state": "error", "error": "read timed out"}"#),
+            true,
+        )));
+        assert_eq!(state.stt_status("custom-tiny"), ModelStatus::NotDownloaded);
+        assert!(state.stt_can_download("custom-tiny"));
+        let job = state.stt.data.as_ref().unwrap().job.clone().unwrap();
+        assert_eq!(job.state, DownloadState::Error);
+        assert_eq!(job.error.as_deref(), Some("read timed out"));
+
+        // A refused download call itself reports the error; the next request clears it.
+        state.on_download_result("custom-tiny", Err("daemon not running".into()));
+        assert_eq!(state.stt.download_error.as_deref(), Some("daemon not running"));
+        state.request_download("custom-tiny");
+        assert_eq!(state.stt.download_error, None);
+        assert!(matches!(rx.try_recv(), Ok(Job::DownloadModel(_))));
+        state.on_download_result("custom-tiny", Err("still refused".into()));
+        assert_eq!(state.stt.download_error.as_deref(), Some("still refused"));
+
+        // A failed cache check is reported but keeps the data we already have.
+        state.on_stt_models(Err("daemon not running".into()));
+        assert_eq!(
+            state.stt.fetch_error.as_deref(),
+            Some("Couldn't check models: daemon not running")
+        );
+        assert_eq!(state.stt_status("large-v3-turbo"), ModelStatus::Downloaded);
+        state.on_stt_models(Ok(stt_reply(None, true)));
+        assert_eq!(state.stt.fetch_error, None);
+
+        // Reloading config clears transient messages but keeps the cache list.
+        state.on_loaded(Ok(bundle()));
+        assert_eq!(state.stt.download_error, None);
+        assert!(state.stt.data.is_some());
+    }
+
+    #[test]
+    fn hotkey_capture_records_chords_clears_and_validates() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        assert_eq!(state.draft.hotkey_toggle.text, "Ctrl+Alt+N");
+        assert!(!state.is_dirty());
+
+        // A bare key shows the hint and keeps capturing without touching the draft.
+        state.start_hotkey_capture();
+        assert!(state.hotkey_capture.active);
+        state.record_hotkey(hotkey::Mods::default(), "N");
+        assert!(state.hotkey_capture.active);
+        assert_eq!(
+            state.hotkey_capture.hint.as_deref(),
+            Some(hotkey::NEEDS_MODIFIER_HINT)
+        );
+        assert_eq!(state.draft.hotkey_toggle.text, "Ctrl+Alt+N");
+
+        // A chord replaces the shortcut, ends capture and marks the draft dirty.
+        state.record_hotkey(
+            hotkey::Mods {
+                ctrl: false,
+                alt: true,
+                shift: true,
+                meta: false,
+            },
+            "F9",
+        );
+        assert!(!state.hotkey_capture.active);
+        assert_eq!(state.hotkey_capture.hint, None);
+        assert_eq!(state.draft.hotkey_toggle.text, "Alt+Shift+F9");
+        assert!(state.is_dirty());
+
+        // Record the default Meta+Alt+N chord: stored canonically, not reordered.
+        state.start_hotkey_capture();
+        state.record_hotkey(
+            hotkey::Mods {
+                ctrl: false,
+                alt: true,
+                shift: false,
+                meta: true,
+            },
+            "N",
+        );
+        assert_eq!(state.draft.hotkey_toggle.text, "Meta+Alt+N");
+        state.start_hotkey_capture();
+        state.record_hotkey(
+            hotkey::Mods {
+                ctrl: true,
+                alt: false,
+                shift: true,
+                meta: false,
+            },
+            "N",
+        );
+        assert_eq!(state.draft.hotkey_toggle.text, "Ctrl+Shift+N");
+
+        // Save sends hotkey.toggle (and keeps other hotkey keys from the base config).
+        state.request_save();
+        let Job::Save(config) = rx.try_recv().expect("save job") else {
+            panic!("expected a Save job");
+        };
+        assert_eq!(config["hotkey"]["toggle"], "Ctrl+Shift+N");
+        state.on_saved(Ok(config));
+        assert!(!state.is_dirty());
+
+        // The Record button toggles capture; switching panes or saving cancels it.
+        state.toggle_hotkey_capture();
+        assert!(state.hotkey_capture.active);
+        state.toggle_hotkey_capture();
+        assert!(!state.hotkey_capture.active);
+        state.start_hotkey_capture();
+        state.show_pane(Pane::Audio);
+        assert!(!state.hotkey_capture.active);
+        state.start_hotkey_capture();
+        state.request_save();
+        assert!(!state.hotkey_capture.active);
+
+        // Clear disables the shortcut; saving sends an empty string.
+        state.clear_hotkey();
+        assert_eq!(state.draft.hotkey_toggle.text, "");
+        assert!(state.is_dirty());
+        state.request_save();
+        let Job::Save(config) = rx.try_recv().expect("save job") else {
+            panic!("expected a Save job");
+        };
+        assert_eq!(config["hotkey"]["toggle"], "");
+        state.on_saved(Ok(config));
+        assert_eq!(state.draft.hotkey_toggle.text, "");
+        assert!(!state.is_dirty());
+
+        // An invalid value blocks the save and names the field.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        state.draft.hotkey_toggle.replace_text("Ctrl+Nope");
+        state.request_save();
+        assert_eq!(state.error_for(Field::Hotkey), Some(hotkey::HOTKEY_HINT));
+        assert!(rx.try_recv().is_err(), "nothing sent");
+
+        // The listener's status passes through to the pane and tray.
+        state.on_hotkey_status(HotkeyStatus::Unavailable("taken".into()));
+        assert!(state.hotkey_status.is_unavailable());
+        state.on_hotkey_status(HotkeyStatus::Active("Ctrl+Alt+N".into()));
+        assert_eq!(state.hotkey_status, HotkeyStatus::Active("Ctrl+Alt+N".into()));
     }
 
     #[test]

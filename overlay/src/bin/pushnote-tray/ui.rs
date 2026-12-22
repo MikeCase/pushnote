@@ -6,6 +6,7 @@ use rune::{
     col, el, row, spacer, text, Align, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, Tx,
 };
 
+use crate::hotkey;
 use crate::model::DaemonStatus;
 use crate::panes;
 use crate::state::{Pane, SaveState};
@@ -31,8 +32,23 @@ pub fn view(s: &State, _cx: &mut Cx<State>) -> El {
     window
 }
 
-/// Esc closes the app chooser first, then the window (not the app); Ctrl+S saves, Ctrl+W closes.
+/// While the Hotkey pane is recording a shortcut every key goes to the capture (Esc cancels the
+/// capture, not the window). Otherwise Esc closes the app chooser first, then the window (not
+/// the app); Ctrl+S saves, Ctrl+W closes.
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.hotkey_capture.active {
+        if ev.key == Key::Escape {
+            s.cancel_hotkey_capture();
+            return true;
+        }
+        if tx.key_repeat() {
+            return true;
+        }
+        if let Some((mods, key)) = hotkey_chord(ev) {
+            s.record_hotkey(mods, &key);
+        }
+        return true;
+    }
     match ev.key {
         Key::Escape => {
             if s.add_open {
@@ -52,6 +68,59 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => false,
     }
+}
+
+/// The chord a Rune key event stands for: Ctrl (or the platform's primary shortcut modifier), Alt,
+/// Shift and Meta/Super, plus the canonical key token. Modifier-only presses and keys the
+/// accelerator grammar can't name return `None`.
+fn hotkey_chord(ev: &KeyEvent) -> Option<(hotkey::Mods, String)> {
+    let mods = hotkey::Mods {
+        ctrl: ev.mods.ctrl || ev.mods.cmd,
+        alt: ev.mods.alt,
+        shift: ev.mods.shift,
+        meta: ev.mods.logo,
+    };
+    let key = chord_key(&ev.key)?;
+    Some((mods, key))
+}
+
+fn chord_key(key: &Key) -> Option<String> {
+    match key {
+        Key::Text(text) => chord_char(text),
+        // With Ctrl held a letter may arrive as the command char rather than text.
+        Key::Command(c) => chord_char(&c.to_string()),
+        Key::Enter => Some("Enter".into()),
+        Key::Tab => Some("Tab".into()),
+        Key::Backspace => Some("Backspace".into()),
+        Key::Delete => Some("Delete".into()),
+        Key::Insert => Some("Insert".into()),
+        Key::Home => Some("Home".into()),
+        Key::End => Some("End".into()),
+        Key::PageUp => Some("PageUp".into()),
+        Key::PageDown => Some("PageDown".into()),
+        Key::Up => Some("Up".into()),
+        Key::Down => Some("Down".into()),
+        Key::Left => Some("Left".into()),
+        Key::Right => Some("Right".into()),
+        Key::Function(number) if (1..=24).contains(number) => Some(format!("F{number}")),
+        _ => None,
+    }
+}
+
+/// One typed character as a key token: Space for a space, the uppercase letter, or the symbol.
+fn chord_char(text: &str) -> Option<String> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() || c.is_control() {
+        return None;
+    }
+    if c == ' ' {
+        return Some("Space".into());
+    }
+    if c.is_whitespace() {
+        return None;
+    }
+    Some(c.to_uppercase().collect())
 }
 
 fn rule(key: &'static str) -> El {
@@ -169,7 +238,7 @@ fn nav_item(pane: Pane, selected: bool) -> El {
         .press_on_return()
         .focus_ring(2.0, 1.0, t::amber().alpha(0.5))
         .focus_ring_radius(10.0)
-        .on_press(move |s: &mut State, _tx: &mut Tx| s.pane = pane)
+        .on_press(move |s: &mut State, _tx: &mut Tx| s.show_pane(pane))
         .child(
             el().key("dot")
                 .size(5.0, 5.0)

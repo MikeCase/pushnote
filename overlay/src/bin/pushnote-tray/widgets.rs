@@ -4,8 +4,12 @@
 use std::rc::Rc;
 
 use rune::tok::motion;
-use rune::{Align, Color, Cursor, El, SelectionStyle, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{
+    Align, Color, Cursor, Cycle, DotCycle, DotCycleDot, Drag, El, Phase, SelectionStyle, TextEdit,
+    Tx, col, el, row, text, text_input,
+};
 
+use crate::config_model::{slider_fraction, slider_value_at, snap_to_step};
 use crate::theme as t;
 use crate::State;
 
@@ -188,6 +192,8 @@ pub fn switch(
 pub struct Choice {
     pub id: String,
     pub label: String,
+    /// A small amber dot before the label (for example a cached Whisper model).
+    pub dot: bool,
 }
 
 impl Choice {
@@ -195,7 +201,14 @@ impl Choice {
         Self {
             id: id.into(),
             label: label.into(),
+            dot: false,
         }
+    }
+
+    /// Show a small amber dot before the label.
+    pub fn dot(mut self, on: bool) -> Self {
+        self.dot = on;
+        self
     }
 
     /// Choices from plain ids, labelled by `label`.
@@ -225,23 +238,38 @@ pub fn pills(
         let on = choice.id == selected;
         let id = choice.id.clone();
         let pick = pick.clone();
+        let a11y_label = if choice.dot {
+            format!("{} (downloaded)", choice.label)
+        } else {
+            choice.label.clone()
+        };
         let mut pill = el()
             .key(format!("opt-{}", choice.id))
             .role("radio")
-            .label(choice.label.clone())
+            .label(a11y_label)
             .checked(on)
             .h(28.0)
             .px(11.0)
             .radius(8.0)
             .center()
+            .gap(5.0)
             .border(1.0, if on { t::chosen_edge() } else { t::pill_edge() })
-            .fill(if on { t::chosen_fill() } else { t::pill() })
-            .child(
-                text(choice.label)
-                    .font(t::CHOICE)
-                    .color(if on { t::ink() } else { t::ink_soft() })
+            .fill(if on { t::chosen_fill() } else { t::pill() });
+        if choice.dot {
+            pill = pill.child(
+                el().key("dot")
+                    .size(5.0, 5.0)
+                    .radius(2.5)
+                    .fill(t::amber())
                     .a11y_hidden(),
             );
+        }
+        pill = pill.child(
+            text(choice.label)
+                .font(t::CHOICE)
+                .color(if on { t::ink() } else { t::ink_soft() })
+                .a11y_hidden(),
+        );
         if disabled {
             pill = pill.disabled(true).opacity(0.5);
         } else {
@@ -460,4 +488,289 @@ pub fn ghost_button(
         .focus_ring_radius(12.0)
         .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
         .child(text(label).font(t::BUTTON).color(t::ink_soft()))
+}
+
+// ---------------------------------------------------------------- slider
+
+/// Height of the slider's hit area (points).
+const SLIDER_HEIGHT: f32 = 32.0;
+/// Thickness of the slider's track and fill.
+const SLIDER_TRACK_H: f32 = 4.0;
+/// Diameter of the slider's knob; also the width of the knob's slot.
+const SLIDER_KNOB: f32 = 18.0;
+
+/// What a horizontal slider edits.
+#[derive(Clone, Debug)]
+pub struct SliderSpec {
+    pub key: &'static str,
+    pub label: &'static str,
+    /// Current value, in the same units as `min`/`max`/`step`.
+    pub value: i64,
+    pub min: i64,
+    pub max: i64,
+    pub step: i64,
+}
+
+/// A horizontal slider: a track, an amber fill up to the knob, a round knob that follows the
+/// pointer (drag, or click anywhere on the track), and Left/Right, Up/Down, Page Up/Down,
+/// Home/End while focused. `set` receives an absolute value from the pointer (snapped to `step`
+/// and clamped to `min..=max`); `nudge` and `limit` handle the keyboard steps and the two ends.
+pub fn slider(
+    spec: SliderSpec,
+    set: impl Fn(&mut State, i64) + 'static,
+    nudge: impl Fn(&mut State, i32) + 'static,
+    limit: impl Fn(&mut State, bool) + 'static,
+) -> El {
+    let SliderSpec {
+        key,
+        label,
+        value,
+        min,
+        max,
+        step,
+    } = spec;
+    let value = value.clamp(min, max);
+    let fraction = slider_fraction(value, min, max);
+    let rest = (1.0 - fraction).clamp(0.0, 1.0);
+    let track_top = (SLIDER_HEIGHT - SLIDER_TRACK_H) / 2.0;
+    let set: Rc<dyn Fn(&mut State, i64)> = Rc::new(set);
+
+    let drag_set = set.clone();
+    let on_drag = move |s: &mut State, d: &mut Drag, _tx: &mut Tx| {
+        if d.phase == Phase::Up {
+            return;
+        }
+        drag_set(s, slider_value_at(d.x, d.w, SLIDER_KNOB, min, max, step));
+    };
+    let on_step = move |s: &mut State, delta: i32, _tx: &mut Tx| nudge(s, delta);
+    let on_step_limit = move |s: &mut State, end: bool, _tx: &mut Tx| limit(s, end);
+    let on_set_value = move |s: &mut State, requested: f64, _tx: &mut Tx| {
+        if requested.is_finite() {
+            set(s, snap_to_step(requested.round() as i64, min, max, step));
+        }
+    };
+
+    el()
+        .key(key)
+        .role("slider")
+        .label(label)
+        .h(SLIDER_HEIGHT)
+        .grow(1.0)
+        .min_w(80.0)
+        .range_value(value as f64, min as f64, max as f64)
+        .range_step(step as f64)
+        .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
+        .focus_ring_radius(10.0)
+        .cursor(Cursor::Pointer)
+        .touch_drag_axis(true)
+        .on_drag(on_drag)
+        .on_step(on_step)
+        .on_step_limit(on_step_limit)
+        .on_set_value(on_set_value)
+        // The track behind everything.
+        .child(
+            el().key("track")
+                .pin(Some(0.0), Some(track_top), Some(0.0), None)
+                .h(SLIDER_TRACK_H)
+                .radius(SLIDER_TRACK_H / 2.0)
+                .fill(t::track_off())
+                .a11y_hidden(),
+        )
+        // Fill from the left end to the knob's centre: the flexible left part, then half a
+        // knob of amber and half a knob of track. Clipped to the track's rounded ends.
+        .child(
+            el().key("fill-clip")
+                .pin(Some(0.0), Some(track_top), Some(0.0), None)
+                .h(SLIDER_TRACK_H)
+                .radius(SLIDER_TRACK_H / 2.0)
+                .clip_rounded(SLIDER_TRACK_H / 2.0)
+                .a11y_hidden()
+                .child(
+                    row()
+                        .key("fill")
+                        .w_full()
+                        .h_full()
+                        .gap(0.0)
+                        .child(
+                            el().key("fill-a")
+                                .grow(fraction)
+                                .h_full()
+                                .min_w(0.0)
+                                .fill(t::amber()),
+                        )
+                        .child(
+                            el().key("fill-b")
+                                .w(SLIDER_KNOB / 2.0)
+                                .h_full()
+                                .fill(t::amber()),
+                        )
+                        .child(
+                            el().key("fill-c")
+                                .w(SLIDER_KNOB / 2.0)
+                                .h_full()
+                                .fill(t::track_off()),
+                        )
+                        .child(
+                            el().key("fill-d")
+                                .grow(rest)
+                                .h_full()
+                                .min_w(0.0)
+                                .fill(t::track_off()),
+                        ),
+                ),
+        )
+        // The knob rides between two flexible spacers, so its centre sits exactly at `fraction`
+        // of the travel from one end to the other without needing a pixel width.
+        .child(
+            row()
+                .key("thumb")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .items_center()
+                .gap(0.0)
+                .a11y_hidden()
+                .child(el().key("thumb-a").grow(fraction).h_full().min_w(0.0))
+                .child(
+                    el().key("thumb-slot")
+                        .w(SLIDER_KNOB)
+                        .h_full()
+                        .center()
+                        .child(
+                            el().key("knob")
+                                .size(SLIDER_KNOB - 2.0, SLIDER_KNOB - 2.0)
+                                .radius((SLIDER_KNOB - 2.0) / 2.0)
+                                .fill(t::knob())
+                                .shadow(1.0, 3.0, Color::BLACK.alpha(0.38)),
+                        ),
+                )
+                .child(el().key("thumb-b").grow(rest).h_full().min_w(0.0)),
+        )
+}
+
+// ---------------------------------------------------------------- spinner
+
+const SPIN_STOPS: &[(f32, f32)] = &[(0.0, 0.3), (0.45, 1.0), (1.0, 0.3)];
+
+const fn spin_cycle(phase: f32) -> Option<Cycle> {
+    Some(Cycle {
+        period: 0.9,
+        phase,
+        stops: SPIN_STOPS,
+        still: 0.35,
+        fps: 30.0,
+    })
+}
+
+/// Three dots pulsing in sequence.
+static SPIN_DOTS: [DotCycleDot; 3] = [
+    DotCycleDot {
+        x: 0.5,
+        y: 5.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: spin_cycle(0.0),
+    },
+    DotCycleDot {
+        x: 5.0,
+        y: 5.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: spin_cycle(0.33),
+    },
+    DotCycleDot {
+        x: 9.5,
+        y: 5.0,
+        size: 4.0,
+        radius: 2.0,
+        still: 0.35,
+        cycle: spin_cycle(0.66),
+    },
+];
+
+/// Three amber dots pulsing in sequence: an indeterminate "working" indicator (keeps moving
+/// even when the window reduces motion, since a frozen spinner reads as stalled).
+pub fn spinner(key: impl rune::IntoMemoKey) -> El {
+    el().key(key)
+        .size(14.0, 14.0)
+        .pixel_snap(false)
+        .a11y_hidden()
+        .dot_cycle(DotCycle {
+            view: 14.0,
+            color: t::amber(),
+            fps: 30.0,
+            dots: &SPIN_DOTS,
+            essential: true,
+        })
+}
+
+// ---------------------------------------------------------------- compact primary button
+
+/// An outlined quiet button with a dynamic label and an enabled state ("Record shortcut",
+/// "Cancel recording", "Clear").
+pub fn quiet_button(
+    key: impl rune::IntoMemoKey,
+    label: &str,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let button = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(34.0)
+        .px(14.0)
+        .radius(10.0)
+        .center()
+        .fill(Color::TRANSPARENT)
+        .border(1.0, t::ghost_edge())
+        .child(text(label.to_owned()).font(t::BUTTON).color(t::ink_soft()));
+    if enabled {
+        button
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(t::ghost_fill_hover())
+            .hover_border(t::ghost_edge_hover())
+            .press_fill(t::ghost_fill_press())
+            .press_scale(0.97)
+            .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
+            .focus_ring_radius(12.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+    } else {
+        button.disabled(true).opacity(0.32)
+    }
+}
+
+/// A compact amber button for an inline primary action ("Download").
+pub fn small_primary_button(
+    key: impl rune::IntoMemoKey,
+    label: &'static str,
+    enabled: bool,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let button = el()
+        .key(key)
+        .role("button")
+        .label(label)
+        .h(30.0)
+        .px(12.0)
+        .radius(8.0)
+        .center()
+        .fill(t::amber())
+        .child(text(label).font(t::SMALL_BUTTON).color(t::amber_ink()));
+    if enabled {
+        button
+            .focusable(true)
+            .press_on_return()
+            .cursor(Cursor::Pointer)
+            .hover_fill(t::amber_hover())
+            .press_fill(t::amber_press())
+            .press_scale(0.97)
+            .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
+            .focus_ring_radius(10.0)
+            .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
+    } else {
+        button.disabled(true).opacity(0.32)
+    }
 }

@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "107fc17f9c30a9c16755b0625291b43628a47ee0" }
 serde_json = { version = "1", features = ["preserve_order"] }
+# The tray's global hotkey (XGrabKey on X11). Pure-Rust connection; no system libs beyond libc.
+x11rb = { version = "0.13.2", default-features = false }
 
 # Two binaries: the preview card (src/main.rs -> pushnote-overlay) and the tray app
 # (src/bin/pushnote-tray/main.rs -> pushnote-tray).

@@ -11,6 +11,7 @@ use std::sync::mpsc::Sender;
 use rune::AppHandle;
 
 use crate::State;
+use crate::hotkey::Hotkey;
 use crate::ipc;
 use crate::state::Job;
 
@@ -58,8 +59,8 @@ pub fn send(command: &str) -> Result<(), String> {
 }
 
 /// Answer commands on the UI thread's behalf: `settings` opens the window (reloading the config
-/// when it isn't already open), `quit` ends the tray.
-pub fn serve(listener: UnixListener, jobs: Sender<Job>, app: AppHandle<State>) {
+/// when it isn't already open), `quit` ends the tray (ungrabbing the hotkey first).
+pub fn serve(listener: UnixListener, jobs: Sender<Job>, app: AppHandle<State>, hotkey: Hotkey) {
     let spawned = std::thread::Builder::new()
         .name("pushnote-tray-control".into())
         .spawn(move || {
@@ -68,7 +69,10 @@ pub fn serve(listener: UnixListener, jobs: Sender<Job>, app: AppHandle<State>) {
                 let mut command = String::new();
                 let _ = BufReader::new(stream).read_line(&mut command);
                 match command.trim() {
-                    "quit" | "stop" => app.quit(),
+                    "quit" | "stop" => {
+                        hotkey.stop();
+                        app.quit();
+                    }
                     _ => {
                         let _ = jobs.send(Job::OpenSettings);
                     }

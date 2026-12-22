@@ -12,6 +12,7 @@ mod theme;
 
 mod config_model;
 mod control;
+mod hotkey;
 mod ipc;
 mod model;
 mod panes;
@@ -31,7 +32,10 @@ use rune::{
 };
 use serde_json::Value;
 
-use model::{ConfigBundle, DaemonStatus, Meta};
+use hotkey::Hotkey;
+use model::{
+    ConfigBundle, DaemonStatus, DownloadJob, DownloadState, HotkeyStatus, Meta, SttModel, SttModels,
+};
 use state::{Job, Pane, SaveState, State};
 
 const WINDOW_TITLE: &str = "Pushnote Settings";
@@ -39,6 +43,8 @@ const WINDOW_SIZE: (f32, f32) = (820.0, 720.0);
 const WINDOW_MIN: (f32, f32) = (720.0, 560.0);
 /// How often the worker asks the daemon for its status.
 const POLL_EVERY: Duration = Duration::from_millis(400);
+/// How often the worker refreshes the model cache list while a download is running.
+const STT_POLL_EVERY: Duration = Duration::from_millis(800);
 
 /// Review states for `--scene NAME` (headless snapshots and the tooling CLI).
 const SCENES: &[(&str, fn(&mut State))] = &[
@@ -94,6 +100,104 @@ const SCENES: &[(&str, fn(&mut State))] = &[
         }
         s.request_save();
     }),
+    // Audio: keeping recordings (folder field live), and the threshold away from its default.
+    ("audio-keep", |s| {
+        s.pane = Pane::Audio;
+        s.draft.keep_audio = true;
+    }),
+    ("audio-high", |s| {
+        s.pane = Pane::Audio;
+        s.set_speech_threshold(1200);
+    }),
+    ("audio-quiet", |s| {
+        s.pane = Pane::Audio;
+        s.set_speech_threshold(80);
+    }),
+    // Speech to text: an uncached model selected, a running download, a download for another
+    // model, a finished one, a failed one, and a custom model id.
+    ("stt-missing", |s| {
+        s.pane = Pane::Stt;
+        s.draft.stt_model.replace_text("medium");
+        s.on_stt_models(Ok(fixture_stt_models(None)));
+    }),
+    ("stt-downloading", |s| {
+        s.pane = Pane::Stt;
+        s.draft.stt_model.replace_text("medium");
+        s.on_stt_models(Ok(fixture_stt_models(Some((
+            "medium",
+            DownloadState::Downloading,
+            None,
+        )))));
+    }),
+    ("stt-other", |s| {
+        s.pane = Pane::Stt;
+        s.on_stt_models(Ok(fixture_stt_models(Some((
+            "medium",
+            DownloadState::Downloading,
+            None,
+        )))));
+    }),
+    ("stt-done", |s| {
+        s.pane = Pane::Stt;
+        s.draft.stt_model.replace_text("medium");
+        s.on_stt_models(Ok(fixture_stt_models(Some((
+            "medium",
+            DownloadState::Done,
+            None,
+        )))));
+    }),
+    ("stt-error", |s| {
+        s.pane = Pane::Stt;
+        s.draft.stt_model.replace_text("medium");
+        s.on_stt_models(Ok(fixture_stt_models(Some((
+            "medium",
+            DownloadState::Error,
+            Some("HTTPSConnectionPool: read timed out"),
+        )))));
+    }),
+    ("stt-custom", |s| {
+        s.pane = Pane::Stt;
+        s.draft.stt_model.replace_text("tiny-custom");
+        s.on_stt_models(Ok(fixture_stt_models(None)));
+    }),
+    // Hotkey: the configured shortcut, the default, recording, a bare-key hint, disabled, an
+    // invalid value, and a combination another app already owns.
+    ("hotkey", |s| {
+        s.pane = Pane::Hotkey;
+        s.on_hotkey_status(HotkeyStatus::Active("Ctrl+Alt+N".into()));
+    }),
+    ("hotkey-default", |s| {
+        s.pane = Pane::Hotkey;
+        s.draft.hotkey_toggle.replace_text("Meta+Alt+N");
+        s.on_hotkey_status(HotkeyStatus::Active("Meta+Alt+N".into()));
+    }),
+    ("hotkey-capturing", |s| {
+        s.pane = Pane::Hotkey;
+        s.on_hotkey_status(HotkeyStatus::Active("Ctrl+Alt+N".into()));
+        s.start_hotkey_capture();
+    }),
+    ("hotkey-capturing-hint", |s| {
+        s.pane = Pane::Hotkey;
+        s.on_hotkey_status(HotkeyStatus::Active("Ctrl+Alt+N".into()));
+        s.start_hotkey_capture();
+        s.record_hotkey(hotkey::Mods::default(), "N");
+    }),
+    ("hotkey-disabled", |s| {
+        s.pane = Pane::Hotkey;
+        s.clear_hotkey();
+        s.on_hotkey_status(HotkeyStatus::Disabled);
+    }),
+    ("hotkey-invalid", |s| {
+        s.pane = Pane::Hotkey;
+        s.draft.hotkey_toggle.replace_text("Ctrl+Nope");
+        s.request_save();
+    }),
+    ("hotkey-unavailable", |s| {
+        s.pane = Pane::Hotkey;
+        s.on_hotkey_status(HotkeyStatus::Unavailable(
+            "Ctrl+Alt+N is already taken by another app".into(),
+        ));
+    }),
     ("dirty", |s| {
         s.pane = Pane::Audio;
         s.draft.silence_hold_ms.replace_text("900");
@@ -123,6 +227,53 @@ fn placeholder_state() -> State {
     unreachable!("pushnote-tray supplies its state with App::init")
 }
 
+/// A canned model cache for the review scenes: `large-v3-turbo` cached, the rest not.
+fn fixture_stt_models(job: Option<(&str, DownloadState, Option<&str>)>) -> SttModels {
+    let mut models = SttModels {
+        models: vec![
+            SttModel {
+                id: "large-v3-turbo".into(),
+                cached: true,
+            },
+            SttModel {
+                id: "distil-large-v3".into(),
+                cached: false,
+            },
+            SttModel {
+                id: "medium".into(),
+                cached: false,
+            },
+            SttModel {
+                id: "small".into(),
+                cached: false,
+            },
+        ],
+        job: None,
+        download_dir: "/home/me/.cache/huggingface/hub".into(),
+    };
+    if let Some((model, state, error)) = job {
+        if state == DownloadState::Done
+            && let Some(entry) = models.models.iter_mut().find(|entry| entry.id == model)
+        {
+            entry.cached = true;
+        }
+        models.job = Some(DownloadJob {
+            model: model.into(),
+            state,
+            error: error.map(str::to_owned),
+        });
+    }
+    models
+}
+
+/// What the tray callback reads when its menu opens: the latest daemon status and the latest
+/// global-shortcut grab state.
+#[derive(Clone, Default)]
+struct TrayShared {
+    status: DaemonStatus,
+    hotkey: HotkeyStatus,
+}
+
 fn main() {
     let fixture = match fixture_from_env() {
         Ok(fixture) => fixture,
@@ -148,8 +299,16 @@ fn main() {
     if let Err(err) = rune::set_app_icon(model::APP_ICON_PNG.to_vec()) {
         eprintln!("pushnote-tray: couldn't set the window icon: {err}");
     }
+    let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+    // The global shortcut listener: it owns the X11 connection and reports its state through the
+    // jobs channel. Fixture runs never touch the display.
+    let hotkey_listener = if fixture.is_none() {
+        Some(hotkey::spawn(jobs_tx.clone()))
+    } else {
+        None
+    };
+    let hotkey_for_quit = hotkey_listener.clone();
     rune::run_windows_with(RunOptions { accessory: true }, move |_displays| {
-        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
         let mut state = State::new(jobs_tx.clone());
         if let Some(fixture) = &fixture {
             if let Some(status) = &fixture.status {
@@ -157,6 +316,9 @@ fn main() {
             }
             if let Some(result) = &fixture.config_get {
                 state.on_loaded(result.clone());
+            }
+            if let Some(result) = &fixture.stt_models {
+                state.on_stt_models(result.clone());
             }
             if let Some(pane) = fixture.pane {
                 state.pane = pane;
@@ -197,13 +359,20 @@ fn main() {
         pill.update(move |p, _| p.handle = Some(pill_for_cb));
 
         let Some(fixture) = fixture else {
+            let hotkey = hotkey_listener.expect("the hotkey listener starts outside fixture mode");
             let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
-            let shared: Arc<Mutex<DaemonStatus>> = Arc::new(Mutex::new(DaemonStatus::default()));
-            start_tray(app_handle.clone(), jobs_tx.clone(), tray_slot.clone(), shared.clone());
+            let shared: Arc<Mutex<TrayShared>> = Arc::new(Mutex::new(TrayShared::default()));
+            start_tray(
+                app_handle.clone(),
+                jobs_tx.clone(),
+                tray_slot.clone(),
+                shared.clone(),
+                hotkey.clone(),
+            );
             if let Some(listener) = listener {
-                control::serve(listener, jobs_tx.clone(), app_handle.clone());
+                control::serve(listener, jobs_tx.clone(), app_handle.clone(), hotkey.clone());
             }
-            spawn_worker(app_handle, jobs_rx, tray_slot, shared, pill);
+            spawn_worker(app_handle, jobs_rx, tray_slot, shared, pill, hotkey);
             if want_settings {
                 let _ = jobs_tx.send(Job::OpenSettings);
             }
@@ -218,6 +387,10 @@ fn main() {
         drop(jobs_rx);
         vec![WindowSpec::from_app("settings", app)]
     });
+    // Tray quit: release the shortcut and close the X connection.
+    if let Some(hotkey) = hotkey_for_quit {
+        hotkey.stop();
+    }
     if owner {
         let _ = std::fs::remove_file(control::socket_path());
     }
@@ -226,6 +399,7 @@ fn main() {
 /// Closing the settings window hides it; the tray keeps running and the next open reloads.
 fn settings_closed(s: &mut State, _tx: &mut Tx) {
     s.field_errors.clear();
+    s.cancel_hotkey_capture();
     if matches!(s.save, SaveState::Saved | SaveState::Failed(_)) {
         s.save = SaveState::Idle;
     }
@@ -237,29 +411,34 @@ fn start_tray(
     app: AppHandle<State>,
     jobs: Sender<Job>,
     tray_slot: Arc<Mutex<Option<Tray>>>,
-    shared: Arc<Mutex<DaemonStatus>>,
+    shared: Arc<Mutex<TrayShared>>,
+    hotkey: Hotkey,
 ) {
     let spec = TraySpec::new("pushnote-tray", "Pushnote", model::tray_icon(false))
         .icon_name(model::ICON_IDLE)
         .tooltip("Pushnote")
-        .menu(model::tray_menu(&DaemonStatus::default()));
+        .menu(model::tray_menu(
+            &DaemonStatus::default(),
+            &HotkeyStatus::Unknown,
+        ));
     let jobs_for_cb = jobs.clone();
     let slot_for_cb = tray_slot.clone();
     let shared_for_cb = shared.clone();
+    let hotkey_for_cb = hotkey.clone();
     let result = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => {
             let _ = jobs_for_cb.send(Job::OpenSettings);
         }
         TrayEvent::MenuOpened => {
-            // Rebuild from the latest status so the menu is never a poll tick stale.
-            let status = shared_for_cb
+            // Rebuild from the latest status and grab state so the menu is never stale.
+            let shared = shared_for_cb
                 .lock()
                 .map(|guard| guard.clone())
                 .unwrap_or_default();
             if let Ok(guard) = slot_for_cb.lock()
                 && let Some(tray) = guard.as_ref()
             {
-                tray.set_menu(model::tray_menu(&status));
+                tray.set_menu(model::tray_menu(&shared.status, &shared.hotkey));
             }
         }
         TrayEvent::Menu(id) => match id.as_str() {
@@ -269,7 +448,11 @@ fn start_tray(
             "retry" => {
                 let _ = jobs_for_cb.send(Job::Retry);
             }
-            "quit" => app.quit(),
+            "quit" => {
+                // Ungrab the shortcut and close the X connection before the process exits.
+                hotkey_for_cb.stop();
+                app.quit();
+            }
             _ => {}
         },
         _ => {}
@@ -290,17 +473,23 @@ fn spawn_worker(
     app: AppHandle<State>,
     rx: Receiver<Job>,
     tray: Arc<Mutex<Option<Tray>>>,
-    shared: Arc<Mutex<DaemonStatus>>,
+    shared: Arc<Mutex<TrayShared>>,
     pill: OverlayHandle<pill::Pill>,
+    hotkey: Hotkey,
 ) {
     let worker = Worker {
         app,
         tray,
         shared,
         pill,
+        hotkey,
+        hotkey_status: HotkeyStatus::Unknown,
+        hotkey_known: false,
+        ever_reachable: false,
         last: DaemonStatus::default(),
         recording_since: None,
         shown_seconds: None,
+        next_models: None,
     };
     let spawned = std::thread::Builder::new()
         .name("pushnote-tray".into())
@@ -313,18 +502,35 @@ fn spawn_worker(
 struct Worker {
     app: AppHandle<State>,
     tray: Arc<Mutex<Option<Tray>>>,
-    shared: Arc<Mutex<DaemonStatus>>,
+    shared: Arc<Mutex<TrayShared>>,
     pill: OverlayHandle<pill::Pill>,
+    /// Steers the X11 shortcut listener (grab a new accelerator, or stop).
+    hotkey: Hotkey,
+    /// The listener's last reported grab state (for the tray menu and tooltip).
+    hotkey_status: HotkeyStatus,
+    /// True once the daemon's configured shortcut has been handed to the listener.
+    hotkey_known: bool,
+    /// True once a status poll has seen the daemon reachable (so a later return is a restart).
+    ever_reachable: bool,
     last: DaemonStatus,
     recording_since: Option<Instant>,
     shown_seconds: Option<u64>,
+    /// When to ask the daemon for the model cache list again while a download is running.
+    next_models: Option<Instant>,
 }
 
 impl Worker {
     fn run(mut self, rx: Receiver<Job>) {
+        // Learn the configured shortcut before Settings is ever opened.
+        self.sync_hotkey_from_daemon();
         let mut next_poll = Instant::now();
         loop {
-            let wait = next_poll.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let wake = match self.next_models {
+                Some(models) => models.min(next_poll),
+                None => next_poll,
+            };
+            let wait = wake.saturating_duration_since(now);
             match rx.recv_timeout(wait) {
                 Ok(job) => {
                     self.handle_job(job);
@@ -334,12 +540,50 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            // Model cache polling: only scheduled while a download job is running (about every
+            // 800 ms), so the worker sleeps between status polls otherwise.
+            if self.next_models.is_some_and(|at| Instant::now() >= at) {
+                self.refresh_stt_models();
+            }
             if Instant::now() >= next_poll {
                 let status = DaemonStatus::fetch();
                 self.tick(&status);
                 next_poll = Instant::now() + POLL_EVERY;
             }
         }
+    }
+
+    /// Ask the daemon which models are cached, push the answer to the window, and keep polling
+    /// every 800 ms while a download job is running (one last check after it finishes).
+    fn refresh_stt_models(&mut self) {
+        let result = load_stt_models();
+        let downloading = result
+            .as_ref()
+            .ok()
+            .and_then(|models| models.job.as_ref())
+            .is_some_and(|job| job.state == DownloadState::Downloading);
+        self.app.update(move |s, _| s.on_stt_models(result));
+        self.next_models = if downloading {
+            Some(Instant::now() + STT_POLL_EVERY)
+        } else {
+            None
+        };
+    }
+
+    /// Read the shortcut the daemon has configured and hand it to the X11 listener.
+    fn sync_hotkey_from_daemon(&mut self) {
+        if let Ok(bundle) = load_bundle() {
+            self.apply_hotkey(&bundle.config);
+        }
+    }
+
+    fn apply_hotkey(&mut self, config: &Value) {
+        let accelerator = model::hotkey_from_config(config);
+        self.hotkey.set(&accelerator);
+        self.hotkey_known = true;
+        // Keep the recording pill's "to stop" hint in step with the shortcut.
+        let hint = accelerator.clone();
+        self.pill.update(move |p, _| p.hotkey = hint.clone());
     }
 
     fn handle_job(&mut self, job: Job) {
@@ -351,30 +595,98 @@ impl Worker {
                     return;
                 }
                 let result = load_bundle();
+                let hotkey = result
+                    .as_ref()
+                    .ok()
+                    .map(|bundle| model::hotkey_from_config(&bundle.config));
                 self.app.update(move |s, _| s.on_loaded(result));
                 self.app.open();
+                if let Some(accelerator) = hotkey {
+                    self.hotkey.set(&accelerator);
+                    self.hotkey_known = true;
+                    self.refresh_stt_models();
+                }
             }
             Job::Reload => {
                 let result = load_bundle();
+                let hotkey = result
+                    .as_ref()
+                    .ok()
+                    .map(|bundle| model::hotkey_from_config(&bundle.config));
                 self.app.update(move |s, _| s.on_loaded(result));
+                if let Some(accelerator) = hotkey {
+                    self.hotkey.set(&accelerator);
+                    self.hotkey_known = true;
+                    self.refresh_stt_models();
+                }
             }
             Job::Save(config) => {
                 let result = save_config(&config);
+                let hotkey = result
+                    .as_ref()
+                    .ok()
+                    .map(|saved| model::hotkey_from_config(saved));
+                let saved = result.is_ok();
                 self.app.update(move |s, _| s.on_saved(result));
+                // The save applied: grab the new shortcut right away (empty = ungrab).
+                if let Some(accelerator) = hotkey {
+                    self.hotkey.set(&accelerator);
+                    self.hotkey_known = true;
+                }
+                if saved {
+                    self.refresh_stt_models();
+                }
             }
             Job::Retry => {
                 if let Err(err) = ipc::retry() {
                     eprintln!("pushnote-tray: retry failed: {err}");
                 }
             }
+            Job::FetchSttModels => self.refresh_stt_models(),
+            Job::DownloadModel(model) => {
+                let result = download_model(&model);
+                self.app.update(move |s, _| s.on_download_result(&model, result));
+                // Refresh the cache list and job right away; if it is downloading, keep polling.
+                self.refresh_stt_models();
+            }
+            Job::Toggle => match ipc::toggle() {
+                Ok(reply) => {
+                    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+                        eprintln!(
+                            "pushnote-tray: hotkey toggle failed: {}",
+                            ipc::reply_error(&reply, "the daemon refused toggle")
+                        );
+                    }
+                }
+                Err(err) => eprintln!("pushnote-tray: hotkey toggle failed: {err}"),
+            },
+            Job::HotkeyStatus(status) => {
+                self.hotkey_status = status.clone();
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.hotkey = status.clone();
+                }
+                if let Ok(guard) = self.tray.lock()
+                    && let Some(tray) = guard.as_ref()
+                {
+                    tray.set_menu(model::tray_menu(&self.last, &self.hotkey_status));
+                    tray.set_tooltip(model::tray_tooltip(&self.last, &self.hotkey_status));
+                }
+                let for_state = status.clone();
+                self.app.update(move |s, _| s.on_hotkey_status(for_state.clone()));
+            }
         }
     }
 
     fn tick(&mut self, status: &DaemonStatus) {
+        // A return after the daemon had been seen reachable is a restart: re-read its config.
+        let regained = status.reachable && !self.last.reachable && self.ever_reachable;
+        if status.reachable {
+            self.ever_reachable = true;
+        }
         if status != &self.last {
             self.last = status.clone();
             if let Ok(mut guard) = self.shared.lock() {
-                *guard = status.clone();
+                guard.status = status.clone();
             }
             let icon_name = if status.recording() {
                 model::ICON_RECORDING
@@ -384,8 +696,8 @@ impl Worker {
             if let Ok(guard) = self.tray.lock()
                 && let Some(tray) = guard.as_ref()
             {
-                tray.set_menu(model::tray_menu(status));
-                tray.set_tooltip(model::tray_tooltip(status));
+                tray.set_menu(model::tray_menu(status, &self.hotkey_status));
+                tray.set_tooltip(model::tray_tooltip(status, &self.hotkey_status));
                 // The tray mark: the themed full-colour icon (`pushnote-tray` /
                 // `pushnote-tray-recording`) and the embedded coloured pixmaps, so hosts that
                 // prefer either path show the same amber + charcoal tile.
@@ -396,6 +708,11 @@ impl Worker {
             }
             let status_for_ui = status.clone();
             self.app.update(move |s, _| s.on_status(status_for_ui.clone()));
+        }
+        // The daemon just came up (or restarted, or was unreachable at launch): pick up the
+        // shortcut it has configured now.
+        if status.reachable && (regained || !self.hotkey_known) {
+            self.sync_hotkey_from_daemon();
         }
 
         // Recording pill: shown while the daemon records, its clock ticking once a second.
@@ -449,6 +766,16 @@ fn save_config(config: &Value) -> Result<Value, String> {
         .unwrap_or_else(|| config.clone()))
 }
 
+fn load_stt_models() -> Result<SttModels, String> {
+    let reply = ipc::stt_models()?;
+    SttModels::from_reply(&reply)
+}
+
+fn download_model(model: &str) -> Result<DownloadJob, String> {
+    let reply = ipc::stt_download(model)?;
+    model::download_from_reply(&reply)
+}
+
 // ---------------------------------------------------------------- fixtures
 
 /// `PUSHNOTE_TRAY_FIXTURE=/path/to/fixture.json`: run against canned daemon replies instead of
@@ -457,6 +784,7 @@ fn save_config(config: &Value) -> Result<Value, String> {
 struct Fixture {
     status: Option<DaemonStatus>,
     config_get: Option<Result<ConfigBundle, String>>,
+    stt_models: Option<Result<SttModels, String>>,
     pane: Option<Pane>,
 }
 
@@ -506,8 +834,11 @@ fn fixture_from_env() -> Result<Option<Fixture>, String> {
         None => None,
     };
 
+    let stt_models = value.get("stt_models").map(SttModels::from_reply);
+
     let pane = match value.get("pane").and_then(Value::as_str) {
         Some("apps") => Some(Pane::Apps),
+        Some("hotkey") => Some(Pane::Hotkey),
         Some("audio") => Some(Pane::Audio),
         Some("stt") => Some(Pane::Stt),
         Some("preview") => Some(Pane::Preview),
@@ -515,5 +846,10 @@ fn fixture_from_env() -> Result<Option<Fixture>, String> {
         None => None,
     };
 
-    Ok(Some(Fixture { status, config_get, pane }))
+    Ok(Some(Fixture {
+        status,
+        config_get,
+        stt_models,
+        pane,
+    }))
 }

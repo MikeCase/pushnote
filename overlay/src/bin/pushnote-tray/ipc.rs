@@ -93,6 +93,21 @@ pub fn retry() -> Result<Value, String> {
     request(&json!({ "cmd": "retry" }))
 }
 
+/// `{"cmd":"toggle"}` — start, stop or cancel the in-flight note (what the hotkey sends).
+pub fn toggle() -> Result<Value, String> {
+    request(&json!({ "cmd": "toggle" }))
+}
+
+/// `{"cmd":"stt.models"}` — which models are cached, the latest download job, the cache folder.
+pub fn stt_models() -> Result<Value, String> {
+    request(&json!({ "cmd": "stt.models" }))
+}
+
+/// `{"cmd":"stt.download","model":...}` — start (or confirm) a model download.
+pub fn stt_download(model: &str) -> Result<Value, String> {
+    request(&json!({ "cmd": "stt.download", "model": model }))
+}
+
 /// The daemon's `error` field from a failed reply (`{"ok":false,"error":"..."}`), or a generic
 /// message naming the command.
 pub fn reply_error(reply: &Value, fallback: &str) -> String {

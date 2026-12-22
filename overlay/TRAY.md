@@ -23,7 +23,8 @@ pushnote-tray --settings    # ask the running tray to open Settings (starts one 
 - **Socket to the daemon:** `$PUSHNOTE_RUNTIME_DIR/pushnote.sock`, else
   `$XDG_RUNTIME_DIR/pushnote.sock`, else `/tmp/pushnote-<uid>/pushnote.sock` — the same lookup
   as the daemon's `paths.py`. Requests are the daemon's JSON-lines protocol: `status`,
-  `config.get`, `config.set`, `retry`, one connection each, 2 s timeout.
+  `config.get`, `config.set`, `retry`, `stt.models`, `stt.download`, `toggle`, one connection
+  each, 2 s timeout.
 - **One tray per session:** it listens on `pushnote-tray.sock` in that same runtime directory.
   A second launch (from the desktop entry, or `pushnote-tray --settings`) sends `settings` to
   the running tray and exits 0; the running tray opens its Settings window (or brings it
@@ -34,10 +35,28 @@ pushnote-tray --settings    # ask the running tray to open Settings (starts one 
 - **Window icon:** the pushnote mark is set with `rune::set_app_icon`, so the Settings window
   carries it in the title bar and window switcher (`_NET_WM_ICON` on X11).
 - **Background thread:** one thread owns every daemon socket call: a `status` poll every
-  400 ms, plus jobs from the tray and the window (`config.get`, `config.set`, `retry`). The
-  UI thread never waits on the daemon.
-- **Exit:** "Quit tray" in the tray menu. Closing the Settings window only hides it. Stopping
-  with SIGTERM is fine too (systemd).
+  400 ms, plus jobs from the tray, the window and the hotkey listener (`config.get`,
+  `config.set`, `retry`, `stt.models`, `stt.download`, `toggle`). While a model download is
+  running it also refreshes `stt.models` every 800 ms. The UI thread never waits on the daemon.
+- **Global hotkey:** the tray owns a real X11 shortcut with `XGrabKey` (`hotkey.rs`, `x11rb`,
+  pure Rust, no new system libraries — Linux/X11 only). The accelerator is `config.hotkey.toggle`
+  (default `Meta+Alt+N`; empty disables it). The grammar: `+`-separated modifiers Ctrl/Control,
+  Alt, Shift, Meta/Super/Win followed by one key token — a single printable character, Space,
+  Enter/Return, Tab, Esc/Escape, Backspace, Delete, Insert, Home, End, PageUp, PageDown, Up, Down,
+  Left, Right, or F1–F24; at least one modifier; duplicates collapse; display is normalised to
+  Ctrl/Alt/Shift/Meta (and `Escape`). The grab covers Caps Lock / Num Lock variants
+  (`mask | LockMask | Mod2Mask`), ignores auto-repeat (one press per physical hold), and sends
+  `{"cmd":"toggle"}` on its own jobs channel so the X event loop never waits on a socket. It is
+  read from `config.get` at launch (and again when the daemon comes back or any config loads) and
+  re-grabbed immediately when Settings saves. A failed grab (the combination is already taken —
+  `BadAccess` — or there is no X11 display / no key for it) is logged to stderr
+  (`pushnote-tray: hotkey unavailable: Ctrl+Alt+N is already taken by another app`) and shown in
+  the tray tooltip and menu (`· hotkey unavailable`, plus a `Hotkey: …` line with the reason),
+  and in Settings → Hotkey (Tray status). A throwaway second instance grabbing the same combo
+  gets `BadAccess`; two instances never share the shortcut.
+- **Exit:** "Quit tray" in the tray menu (or `quit` on the control socket), which ungrabs the
+  shortcut and closes the X connection before the process ends. Closing the Settings window only
+  hides it. Stopping with SIGTERM is fine too (systemd).
 
 ### systemd user service (hint)
 
@@ -99,7 +118,9 @@ How it reaches the panel:
 Rebuilt whenever the status changes, and again when the menu is about to open:
 
 - `Pushnote — Idle` (status line, disabled), plus `2 notes queued · 1 failed` (disabled) when
-  there is a queue
+  there is a queue. When the hotkey grab failed the status line ends in `· hotkey unavailable`
+  and a second disabled line reads `Hotkey: <reason>` (for example
+  `Hotkey: Ctrl+Alt+N is already taken by another app`)
 - separator
 - `Settings…` — opens the Settings window (or brings it forward, keeping unsaved edits)
 - `Retry queued notes` — `{"cmd":"retry"}`; errors are logged to stderr
@@ -131,8 +152,8 @@ scrolls). Dark warm-charcoal theme shared with the preview card (`src/theme.rs`)
 
 - **Header:** tally dot, `Pushnote / SETTINGS`, and a status pill (`Daemon · Idle`,
   `Daemon · Recording…`, or `Daemon not running` in red).
-- **Sidebar:** `Notes apps`, `Audio`, `Speech to text`, `Preview & outbox`; foot shows the
-  daemon's version, the config path (`~/.config/pushnote/config.toml`) and
+- **Sidebar:** `Notes apps`, `Hotkey`, `Audio`, `Speech to text`, `Preview & outbox`; foot shows
+  the daemon's version, the config path (`~/.config/pushnote/config.toml`) and
   `Ctrl+S saves · Esc closes`.
 - **Footer:** status line (`Unsaved changes`, `Saving…`, `Saved`, an error, or
   `One field needs a fix before saving.`) and `Reload`, `Close`, `Save`.
@@ -174,16 +195,78 @@ hard-coded:
   load fine: the type defaults to the id and enablement is read from the old list; the next
   save writes the new shape.)
 
+### Hotkey
+
+- **Current shortcut** as keycaps (`Ctrl` `Alt` `N`), or a `Disabled` pill when
+  `hotkey.toggle` is empty. An unparseable value shows in the error colour.
+- **Record shortcut** starts capture: `Press keys… [Esc] to cancel` replaces the buttons'
+  label with **Cancel recording**. While capturing, the window's key handler consumes every key:
+  Esc cancels the capture (not the window); a chord with at least one modifier is canonicalised
+  (`Ctrl+Alt+N`, `Shift+F9`, `Ctrl+Shift+Space`, …) into the shortcut; a bare key leaves the
+  hint `Include Ctrl, Alt, Shift or Meta.` and keeps capturing; repeats are ignored. `Ctrl+S`
+  during capture is recorded as a shortcut, not a save. Switching panes, saving, reloading or
+  closing the window cancels capture.
+- **Clear** disables the shortcut (empty string). **Save** sends `{"hotkey":{"toggle":…}}` in
+  the full config (other keys under `hotkey` survive) and the tray re-grabs it at once.
+- **Tray status** (when reported by the listener): `Grabbing <accel>` (amber dot),
+  `No shortcut grabbed`, or `Unavailable — <reason>` in red (`BadAccess`: another app owns the
+  combination; no X11 display; no key for it on this keyboard).
+- Hint: "Global shortcut for start, stop and cancel. Applied by the tray icon when you save; if
+  another app already owns the combination, the tray shows it as unavailable." The default is
+  `Meta+Alt+N`; `Ctrl+Alt+N` is noted as a common alternative.
+- Validation matches the daemon's `parse_accelerator`: an empty value disables, anything else
+  must parse; failures show `Use a shortcut like Ctrl+Alt+N, or clear it to disable.` inline and
+  block the save.
+- The recording pill's `… to stop` hint follows the configured shortcut: the keycap shows it
+  when it fits (up to 16 characters, e.g. `Ctrl+Alt+N`), longer chords show
+  `press the shortcut to stop`, and a disabled shortcut shows just `to stop`.
+
 ### Audio
 
 Microphone pills from `meta.audio_sources` (plus the current id when it isn't listed) and a
-free-text device id field; speech threshold; silence hold (ms); max length (s); startup skip
-(s); keep recordings.
+free-text device id field.
+
+Capture card:
+
+- **Speech threshold** is a slider: 0–2000 in steps of 10 (default 350, a raw int16 RMS level for
+  a 100 ms block). The track is amber up to a round knob; click anywhere on it or drag, or use
+  Left/Right, Up/Down (one step), Page Up/Page Down (ten steps), Home/End (0 / 2000) while
+  focused. Next to it, a 64 pt mono field holds the exact value and a readout shows the level in
+  dBFS computed as `20*log10(v/32768)`: `350` shows `≈ −39 dBFS`, `0` shows `−∞ dBFS`, a
+  non-numeric field shows `—`. Both controls edit the same draft integer; the payload sends the
+  integer. Save rejects anything outside 0–2000 (`Enter a whole number from 0 to 2000.`).
+- **Silence hold** (ms), **Max length** (s), **Startup skip** (s) — numeric fields with unit
+  suffixes.
+- **Keep recordings** switch, then **Recordings folder** (`audio.keep_dir`, default
+  `~/.local/share/pushnote/audio`): a mono field, dimmed and locked while Keep recordings is
+  off. Under it the `~` path is expanded to its absolute form (`→ /home/…`). The hint: kept
+  recordings move here as `YYYY-MM-DD_HHMMSS_<id>.wav`; it is a folder on disk, not the runtime
+  temp dir. Save requires a non-empty folder (`Recordings folder is required.`); an older config
+  without `keep_dir` loads with the default folder and is saved with it.
 
 ### Speech to text
 
 Model pills from `meta.stt_models` (plus current) with a free-text field; device pills (CUDA /
 CPU); precision pills from `meta.stt_compute_types`; language (code).
+
+The model block also shows the daemon's cache state from `stt.models` (fetched when Settings
+opens, when the pane is shown, after a save, and polled every 800 ms while a download runs):
+
+- Pills for cached models carry a small amber dot (accessible label `… (downloaded)`).
+- Under the field, a status box for the selected model (pills or a typed custom id):
+  - `● Downloaded` when it is cached (or the latest job finished it);
+  - `Not downloaded` with an amber **Download** button; clicking sends
+    `{"cmd":"stt.download","model":…}` for the selected id (custom ids included) and the button
+    stays in place, disabled, until the job ends;
+  - `Downloading <model>…` with three pulsing amber dots while that model downloads; a download
+    for another model shows as an extra `Downloading <other>…` line, and the Download button for
+    the selected model stays disabled meanwhile;
+  - a failed job shows `Download failed: <msg>` (or `Download of <other> failed: …`) in red and
+    re-enables Download; a refused request (`{"ok":false,"error":…}`, e.g. `a download is already
+    running (medium)`) or a failed `stt.models` check (`Couldn't check models: …`) appears in red
+    too;
+  - `Models are cached in <download_dir>` in small mono text (truncated in the middle).
+- The model description mentions downloading to skip the load wait on the first note.
 
 ### Preview & outbox
 
@@ -192,13 +275,16 @@ Preview mode pills (`overlay`, `auto`, `kdialog`, `none`); overlay program; auto
 
 ### Save / Reload / Close
 
-**Save** (or `Ctrl+S`) sends the full config with `config.set`. On `ok` the form is rebuilt from
-the returned effective config and the footer says `Saved`; on `{"ok":false,"error":…}` or a
-socket error the message appears in the footer and in a banner, and edits are kept. **Reload**
-re-reads `config.get`, discarding edits. **Close** / `Esc` / `Ctrl+W` hides the window; the next
-open from the tray reloads from the daemon (if the window is already open, the tray click just
-brings it forward). Before a config is loaded a centered card shows `Loading settings…`, or
-`Can't load settings` with the reason and a `Try again` button.
+**Save** (or `Ctrl+S`) sends the full config with `config.set` (including `audio.keep_dir` and
+`hotkey.toggle`). On `ok` the form is rebuilt from the returned effective config and the footer
+says `Saved`; on `{"ok":false,"error":…}` or a socket error the message appears in the footer
+and in a banner, and edits are kept. Saving also hands the new global hotkey to the X11
+listener. **Reload** re-reads `config.get`, discarding edits (and re-syncs the hotkey grab).
+**Close** / `Esc` / `Ctrl+W` hides the window; the next open from the tray reloads from the
+daemon (if the window is already open, the tray click just brings it forward). While the
+Hotkey pane is capturing a shortcut, Esc cancels the capture instead of closing. Before a config
+is loaded a centered card shows `Loading settings…`, or `Can't load settings` with the reason
+and a `Try again` button.
 
 Rune has no dropdown or checkbox widgets in the core crate, so the panel is built from plain
 elements: option pills (`role="radiogroup"` / `"radio"`, Tab-focusable, Enter/Space picks),
@@ -228,15 +314,25 @@ install -Dm644 packaging/pushnote.desktop ~/.local/share/applications/pushnote.d
   ```json
   {"status": {"reachable": true, "state": "idle", "pending": 0, "failed": 0},
    "config_get": {"ok": true, "config": { … }, "meta": { … }},
+   "stt_models": {"ok": true, "models": [ … ], "job": null, "download_dir": "…"},
    "pane": "apps"}
   ```
 
-  The fixture's `config` is the new shape (instances under `sinks` with `type`/`label`/`enabled`)
-  and its `meta` carries `sink_types`. Scenes: `apps`, `five` (Command + Webhook filled),
-  `plugin` (a `myapp` plugin type), `add` (chooser open), `missing` (required URL error),
-  `default-anchor`, `removed` (default handover), `empty` (no apps), `audio`, `stt`,
-  `preview`, `dirty`, `saved`, `invalid`, `offline`, `error`, `loading`. The `five`, `plugin`
-  and `missing` scenes move the new cards to the top so one snapshot shows them.
+  The fixture's `config` is the new shape (instances under `sinks` with `type`/`label`/`enabled`,
+  `audio.keep_dir`, `hotkey.toggle`) and its `meta` carries `sink_types`. `stt_models` is an
+  `stt.models` reply applied at startup (cached flags, latest job, cache folder). Scenes:
+  `apps`, `five` (Command + Webhook filled), `plugin` (a `myapp` plugin type), `add` (chooser
+  open), `missing` (required URL error), `default-anchor`, `removed` (default handover),
+  `empty` (no apps), `audio`, `audio-keep` (keeping recordings), `audio-high` (threshold 1200),
+  `audio-quiet` (80), `stt`, `stt-missing` (`medium` selected, not cached), `stt-downloading`
+  (job for `medium`), `stt-other` (download running for `medium` while cached
+  `large-v3-turbo` is selected), `stt-done`, `stt-error` (failed job), `stt-custom` (typed
+  model id), `hotkey` (`Ctrl+Alt+N`), `hotkey-default`, `hotkey-capturing`,
+  `hotkey-capturing-hint` (bare-key hint), `hotkey-disabled`, `hotkey-invalid`,
+  `hotkey-unavailable` (grab conflict), `preview`, `dirty`, `saved`, `invalid`, `offline`,
+  `error`, `loading`. The `five`, `plugin` and `missing` scenes move the new cards to the top so
+  one snapshot shows them. `--size 820x1060` gives a taller snapshot that also shows the lower
+  Audio rows.
 
 ```sh
 # snapshots (debug build: the tooling CLI is debug-only)
@@ -245,7 +341,8 @@ PUSHNOTE_TRAY_FIXTURE=/tmp/fixture.json ./target/debug/pushnote-tray \
 PUSHNOTE_TRAY_FIXTURE=/tmp/fixture-recording.json ./target/debug/pushnote-tray \
     --window pushnote-recording --snap /tmp/pill.png                    # 760x192 (2x)
 
-cargo test    # config build/validate, app add/remove/default rules, schema parsing, save flow, icons
+cargo test    # config build/validate, app add/remove/default rules, schema parsing, save flow,
+              # hotkey grammar/keysym/mapping/debounce, STT model status, slider mapping/dBFS, icons
 python3 packaging/icons/generate.py   # redraw every icon and preview
 ```
 
@@ -257,3 +354,9 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
 - The release binaries are large (~52 MB, symbol-stripped) because they statically link Rune
   (GPU stack, text stack, embedded font).
 - After editing, the tray has no hot reload: restart the service.
+- The global shortcut is grabbed with X11 `XGrabKey`: it needs an X11 display (on Wayland without
+  Xwayland it logs `hotkey unavailable: no X11 display` and the tray keeps working without it).
+  A combination another client already owns — KDE's custom shortcuts included — fails with
+  `BadAccess`; the dark-red `Unavailable — <combo> is already taken by another app` status and the
+  tray's `Hotkey: …` menu line name the conflict. Remove the old shortcut (or pick another one in
+  Settings → Hotkey) and Save.

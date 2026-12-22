@@ -259,3 +259,9 @@ pub const ADD_BUTTON: TextStyle = TextStyle::new(12.5, 500.0);
 pub const TYPE_TAG: TextStyle = TextStyle::new(9.5, 600.0).tracking(1.0);
 /// A type's name in the "Add notes app" chooser.
 pub const CHOOSER_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(17.0);
+/// dBFS readout beside the speech-threshold slider ("≈ −39 dBFS").
+pub const DBFS: TextStyle = TextStyle::new(11.5, 400.0).mono();
+/// A Whisper model's cache status under the picker ("Downloaded", "Not downloaded").
+pub const MODEL_STATUS: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
+/// Keycaps in the Hotkey pane ("Ctrl", "Alt", "N").
+pub const HOTKEY_KEY: TextStyle = TextStyle::new(12.0, 500.0).mono();

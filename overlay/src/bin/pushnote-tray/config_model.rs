@@ -11,6 +11,7 @@
 use rune::TextEdit;
 use serde_json::{json, Map, Value};
 
+use crate::hotkey;
 use crate::model::{FieldKind, FieldOption, FieldSpec, Meta, SinkType};
 
 /// Fixed (non-notes-app) fields that can carry a validation message.
@@ -20,6 +21,8 @@ pub enum Field {
     SilenceHold,
     MaxSeconds,
     StartupSkip,
+    KeepDir,
+    Hotkey,
     SttModel,
     SttLanguage,
     PreviewTimeout,
@@ -178,6 +181,7 @@ pub struct Draft {
     pub max_seconds: TextEdit,
     pub startup_skip_s: TextEdit,
     pub keep_audio: bool,
+    pub keep_dir: TextEdit,
 
     // Speech to text
     pub stt_model: TextEdit,
@@ -191,6 +195,10 @@ pub struct Draft {
     pub preview_timeout_s: TextEdit,
     pub outbox_poll_seconds: TextEdit,
     pub backoff_s: TextEdit,
+
+    // Hotkey
+    /// The toggle accelerator (`""` disables the shortcut).
+    pub hotkey_toggle: TextEdit,
 }
 
 fn edit(text: impl Into<String>) -> TextEdit {
@@ -208,6 +216,7 @@ impl Default for Draft {
             max_seconds: edit(""),
             startup_skip_s: edit(""),
             keep_audio: false,
+            keep_dir: edit(DEFAULT_KEEP_DIR),
             stt_model: edit(""),
             stt_device: String::new(),
             stt_compute_type: String::new(),
@@ -217,6 +226,7 @@ impl Default for Draft {
             preview_timeout_s: edit(""),
             outbox_poll_seconds: edit(""),
             backoff_s: edit(""),
+            hotkey_toggle: edit(hotkey::DEFAULT_ACCELERATOR),
         }
     }
 }
@@ -286,6 +296,9 @@ impl Draft {
                 num_at(config, &["audio", "startup_skip_s"]).unwrap_or_else(|| "0.6".into()),
             ),
             keep_audio: bool_at(config, &["audio", "keep_audio"]).unwrap_or(false),
+            keep_dir: edit(
+                str_at(config, &["audio", "keep_dir"]).unwrap_or_else(|| DEFAULT_KEEP_DIR.to_owned()),
+            ),
             stt_model: edit(
                 str_at(config, &["stt", "model"]).unwrap_or_else(|| "large-v3-turbo".into()),
             ),
@@ -303,6 +316,10 @@ impl Draft {
             backoff_s: edit(
                 backoff_at(config, &["outbox", "backoff_s"])
                     .unwrap_or_else(|| "5, 15, 60, 300, 900, 3600".into()),
+            ),
+            hotkey_toggle: edit(
+                str_at(config, &["hotkey", "toggle"])
+                    .unwrap_or_else(|| hotkey::DEFAULT_ACCELERATOR.to_owned()),
             ),
         }
     }
@@ -336,6 +353,7 @@ impl Draft {
             self.max_seconds.text.clone(),
             self.startup_skip_s.text.clone(),
             u8::from(self.keep_audio).to_string(),
+            self.keep_dir.text.clone(),
             self.stt_model.text.clone(),
             self.stt_device.clone(),
             self.stt_compute_type.clone(),
@@ -345,6 +363,7 @@ impl Draft {
             self.preview_timeout_s.text.clone(),
             self.outbox_poll_seconds.text.clone(),
             self.backoff_s.text.clone(),
+            self.hotkey_toggle.text.clone(),
         ]);
         out
     }
@@ -454,8 +473,9 @@ impl Draft {
             &mut errors,
             Field::SpeechThreshold,
             &self.speech_threshold.text,
-            0,
-            "Enter a whole number, 0 or more.",
+            SPEECH_THRESHOLD_MIN,
+            Some(SPEECH_THRESHOLD_MAX),
+            "Enter a whole number from 0 to 2000.",
         ) {
             audio.insert("speech_threshold".into(), json!(v));
         }
@@ -464,6 +484,7 @@ impl Draft {
             Field::SilenceHold,
             &self.silence_hold_ms.text,
             0,
+            None,
             "Enter a whole number of milliseconds, 0 or more.",
         ) {
             audio.insert("silence_hold_ms".into(), json!(v));
@@ -473,11 +494,21 @@ impl Draft {
             Field::MaxSeconds,
             &self.max_seconds.text,
             1,
+            None,
             "Enter a whole number of seconds, 1 or more.",
         ) {
             audio.insert("max_seconds".into(), json!(v));
         }
         audio.insert("keep_audio".into(), json!(self.keep_audio));
+        let keep_dir = self.keep_dir.text.trim().to_owned();
+        if keep_dir.is_empty() {
+            errors.push((
+                Problem::Fixed(Field::KeepDir),
+                "Recordings folder is required.".into(),
+            ));
+        } else {
+            audio.insert("keep_dir".into(), json!(keep_dir));
+        }
         if let Some(v) = float_field(
             &mut errors,
             Field::StartupSkip,
@@ -544,6 +575,16 @@ impl Draft {
         }
         preview.insert("overlay_bin".into(), json!(self.overlay_bin.text.trim()));
         root.insert("preview".into(), Value::Object(preview));
+
+        // --- hotkey (the tray grabs `hotkey.toggle`; an empty string disables it)
+        let mut hotkey_section = section_object(&root, "hotkey");
+        let toggle = self.hotkey_toggle.text.trim().to_owned();
+        if let Err(message) = hotkey::validate(&toggle) {
+            errors.push((Problem::Fixed(Field::Hotkey), message.to_owned()));
+        } else {
+            hotkey_section.insert("toggle".into(), json!(toggle));
+        }
+        root.insert("hotkey".into(), Value::Object(hotkey_section));
 
         // --- outbox
         let mut outbox = section_object(&root, "outbox");
@@ -679,6 +720,115 @@ impl Draft {
         } else {
             Err(errors)
         }
+    }
+}
+
+// ---------------------------------------------------------------- speech threshold slider
+
+/// The speech threshold's slider range: a raw int16 RMS level, 0..=2000 in steps of 10.
+pub const SPEECH_THRESHOLD_MIN: i64 = 0;
+pub const SPEECH_THRESHOLD_MAX: i64 = 2000;
+pub const SPEECH_THRESHOLD_STEP: i64 = 10;
+/// The daemon's default threshold (about −39 dBFS).
+pub const SPEECH_THRESHOLD_DEFAULT: i64 = 350;
+/// Where kept recordings go unless the config says otherwise.
+pub const DEFAULT_KEEP_DIR: &str = "~/.local/share/pushnote/audio";
+
+/// The draft text as a whole number, if it is one.
+pub fn parse_speech_threshold(raw: &str) -> Option<i64> {
+    raw.trim().parse::<i64>().ok()
+}
+
+/// Where the slider sits for the draft text: the parsed value clamped to the slider's range, or
+/// the default when the field doesn't hold a whole number.
+pub fn speech_threshold_slider_value(raw: &str) -> i64 {
+    parse_speech_threshold(raw)
+        .unwrap_or(SPEECH_THRESHOLD_DEFAULT)
+        .clamp(SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_MAX)
+}
+
+/// Snap `value` to the nearest multiple of `step` from `min`, clamped to `min..=max`.
+pub fn snap_to_step(value: i64, min: i64, max: i64, step: i64) -> i64 {
+    let step = step.max(1);
+    let clamped = value.clamp(min, max);
+    let steps = ((clamped - min) as f64 / step as f64).round() as i64;
+    (min + steps * step).clamp(min, max)
+}
+
+/// Snap a speech threshold to the slider's 10-unit step, clamped to 0..=2000.
+pub fn snap_speech_threshold(value: i64) -> i64 {
+    snap_to_step(
+        value,
+        SPEECH_THRESHOLD_MIN,
+        SPEECH_THRESHOLD_MAX,
+        SPEECH_THRESHOLD_STEP,
+    )
+}
+
+/// A slider position for `value`: 0.0 at `min`, 1.0 at `max`, clamped.
+pub fn slider_fraction(value: i64, min: i64, max: i64) -> f32 {
+    if max <= min {
+        return 0.0;
+    }
+    ((value - min) as f32 / (max - min) as f32).clamp(0.0, 1.0)
+}
+
+/// `fraction` of the way from `min` to `max`, snapped to `step` and clamped to the range.
+pub fn value_at_fraction(fraction: f32, min: i64, max: i64, step: i64) -> i64 {
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let raw = min as f64 + fraction as f64 * (max - min) as f64;
+    snap_to_step(raw.round() as i64, min, max, step)
+}
+
+/// The value under the pointer at `x` inside a slider `width` wide whose knob is `knob` wide:
+/// the knob's centre follows the pointer between the two ends of the track. Snaps to `step`.
+pub fn slider_value_at(x: f32, width: f32, knob: f32, min: i64, max: i64, step: i64) -> i64 {
+    let travel = width - knob;
+    let fraction = if travel > 0.0 && x.is_finite() && width.is_finite() {
+        ((x - knob / 2.0) / travel).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    value_at_fraction(fraction, min, max, step)
+}
+
+/// A speech threshold on the digital full-scale scale: `20*log10(v/32768)`, or `None` at 0
+/// (a threshold of 0 does not gate anything).
+pub fn speech_threshold_dbfs(value: i64) -> Option<f64> {
+    if value <= 0 {
+        return None;
+    }
+    Some(20.0 * (value as f64 / 32768.0).log10())
+}
+
+/// The threshold's level as shown beside the slider: `≈ −39 dBFS`, or `−∞ dBFS` at zero.
+pub fn dbfs_text(value: i64) -> String {
+    match speech_threshold_dbfs(value) {
+        Some(dbfs) => format!("≈ −{} dBFS", dbfs.abs().round() as i64),
+        None => "−∞ dBFS".to_owned(),
+    }
+}
+
+/// `~/notes/audio` with `/home/me` expanded to `/home/me/notes/audio`, for the folder hint.
+/// Returns `None` when there is nothing to expand (not `~`-relative, or no home).
+pub fn expand_home(raw: &str, home: &str) -> Option<String> {
+    let raw = raw.trim();
+    let home = home.trim_end_matches('/');
+    if raw.is_empty() || home.is_empty() {
+        return None;
+    }
+    if raw == "~" {
+        return Some(home.to_owned());
+    }
+    let rest = raw.strip_prefix("~/")?;
+    if rest.is_empty() {
+        Some(format!("{home}/"))
+    } else {
+        Some(format!("{home}/{rest}"))
     }
 }
 
@@ -839,10 +989,11 @@ fn int_field(
     field: Field,
     raw: &str,
     min: i64,
+    max: Option<i64>,
     message: &str,
 ) -> Option<i64> {
     match raw.trim().parse::<i64>() {
-        Ok(number) if number >= min => Some(number),
+        Ok(number) if number >= min && max.is_none_or(|max| number <= max) => Some(number),
         _ => {
             errors.push((Problem::Fixed(field), message.to_owned()));
             None
@@ -972,9 +1123,10 @@ mod tests {
     pub fn sample_config() -> Value {
         json!({
             "sink": "notecraft",
-            "audio": {"source": "alsa_input.usb-x", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "startup_skip_s": 0.6},
+            "audio": {"source": "alsa_input.usb-x", "speech_threshold": 350, "silence_hold_ms": 1500, "max_seconds": 300, "keep_audio": false, "keep_dir": "~/notes/kept", "startup_skip_s": 0.6},
             "stt": {"model": "large-v3-turbo", "device": "cuda", "compute_type": "float16", "language": "en"},
             "preview": {"mode": "overlay", "timeout_s": 30.0, "overlay_bin": ""},
+            "hotkey": {"toggle": "Ctrl+Alt+N"},
             "outbox": {"poll_seconds": 2.0, "backoff_s": [5, 15, 60, 300, 900, 3600]},
             "sinks": {
                 "notecraft": {"type": "notecraft", "label": "Notecraft", "enabled": true, "notebook": "Pushnote", "section": "Daily", "notebooks": "", "page_format": "cmgfm"},
@@ -1038,12 +1190,15 @@ mod tests {
         assert!(draft.set_field_text("anchor", "timeout_s", "4.5"));
         draft.silence_hold_ms.replace_text("900");
         draft.keep_audio = true;
+        draft.keep_dir.replace_text("~/Recordings/pushnote");
+        draft.speech_threshold.replace_text("1200");
         draft.startup_skip_s.replace_text("0.25");
         draft.preview_mode = "none".into();
         draft.preview_timeout_s.replace_text("0");
         draft.backoff_s.replace_text("1.5, 10,60");
         draft.stt_device = "cpu".into();
         draft.stt_language.replace_text("pt-BR");
+        draft.hotkey_toggle.replace_text("  Ctrl+Shift+Space  ");
         let built = draft.build_config(&config).expect("valid");
         assert_eq!(built["sink"], "markdown");
         assert_eq!(built["sinks"]["markdown"]["enabled"], true);
@@ -1052,6 +1207,8 @@ mod tests {
         assert_eq!(built["sinks"]["markdown"]["dir"], "~/journal");
         assert_eq!(built["audio"]["silence_hold_ms"], 900);
         assert_eq!(built["audio"]["keep_audio"], true);
+        assert_eq!(built["audio"]["keep_dir"], "~/Recordings/pushnote");
+        assert_eq!(built["audio"]["speech_threshold"], 1200);
         assert_eq!(built["audio"]["startup_skip_s"], 0.25);
         assert_eq!(built["sinks"]["notecraft"]["page_format"], "html");
         assert_eq!(built["sinks"]["notecraft"]["notebook"], "Inbox");
@@ -1065,6 +1222,7 @@ mod tests {
         assert_eq!(built["outbox"]["backoff_s"], json!([1.5, 10, 60]));
         assert_eq!(built["stt"]["device"], "cpu");
         assert_eq!(built["stt"]["language"], "pt-BR");
+        assert_eq!(built["hotkey"]["toggle"], "Ctrl+Shift+Space");
         assert_eq!(
             built["future_section"],
             json!({"kept": true}),
@@ -1423,6 +1581,14 @@ mod tests {
             json!({"type": "unknown-plugin", "label": "Custom", "enabled": true, "x": 1}),
             "an unknown app type is kept as it was"
         );
+        assert_eq!(
+            built["audio"]["keep_dir"], DEFAULT_KEEP_DIR,
+            "a config from before keep_dir gets the default folder"
+        );
+        assert_eq!(
+            built["hotkey"]["toggle"], "Meta+Alt+N",
+            "a config from before the hotkey section gets the default shortcut"
+        );
     }
 
     #[test]
@@ -1450,6 +1616,195 @@ mod tests {
         let mut draft = Draft::from_config(&config, &meta);
         draft.choose_default("markdown");
         assert_ne!(before, draft.snapshot());
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.hotkey_toggle.replace_text("Shift+F9");
+        assert_ne!(before, draft.snapshot(), "recording a shortcut is an edit");
+    }
+
+    #[test]
+    fn speech_threshold_slider_maps_snaps_and_reads_in_dbfs() {
+        assert_eq!(parse_speech_threshold(" 350 "), Some(350));
+        assert_eq!(parse_speech_threshold("3.5"), None);
+        assert_eq!(parse_speech_threshold(""), None);
+        assert_eq!(speech_threshold_slider_value("350"), 350);
+        assert_eq!(speech_threshold_slider_value("9999"), SPEECH_THRESHOLD_MAX);
+        assert_eq!(speech_threshold_slider_value("-5"), SPEECH_THRESHOLD_MIN);
+        assert_eq!(speech_threshold_slider_value("soon"), SPEECH_THRESHOLD_DEFAULT);
+
+        assert_eq!(snap_to_step(354, 0, 2000, 10), 350);
+        assert_eq!(snap_to_step(355, 0, 2000, 10), 360);
+        assert_eq!(snap_to_step(9999, 0, 2000, 10), 2000);
+        assert_eq!(snap_to_step(-40, 0, 2000, 10), 0);
+        assert_eq!(snap_speech_threshold(351), 350);
+
+        assert_eq!(slider_fraction(0, 0, 2000), 0.0);
+        assert_eq!(slider_fraction(350, 0, 2000), 0.175);
+        assert_eq!(slider_fraction(2000, 0, 2000), 1.0);
+        assert_eq!(slider_fraction(5000, 0, 2000), 1.0);
+        assert_eq!(
+            slider_fraction(10, 10, 10),
+            0.0,
+            "an empty range sits at the start"
+        );
+
+        // Slider geometry: the knob centre follows the pointer, x runs from 0 to width.
+        let knob = 18.0;
+        let width = 218.0; // travel = 200 px for 0..=2000
+        assert_eq!(slider_value_at(0.0, width, knob, 0, 2000, 10), 0);
+        assert_eq!(slider_value_at(9.0, width, knob, 0, 2000, 10), 0);
+        assert_eq!(slider_value_at(109.0, width, knob, 0, 2000, 10), 1000);
+        assert_eq!(slider_value_at(218.0, width, knob, 0, 2000, 10), 2000);
+        assert_eq!(
+            slider_value_at(-30.0, width, knob, 0, 2000, 10),
+            0,
+            "dragging past the left end clamps"
+        );
+        assert_eq!(
+            slider_value_at(400.0, width, knob, 0, 2000, 10),
+            2000,
+            "dragging past the right end clamps"
+        );
+        assert_eq!(
+            slider_value_at(5.0, 10.0, knob, 0, 2000, 10),
+            0,
+            "a slider narrower than its knob sits at the start"
+        );
+        // 350 sits at 9 + 0.175 * 200 = 44 px.
+        assert_eq!(slider_value_at(44.0, width, knob, 0, 2000, 10), 350);
+
+        // dBFS: 20*log10(v/32768) rounded to a whole dB; 0 has no finite level.
+        assert_eq!(dbfs_text(0), "−∞ dBFS");
+        assert_eq!(dbfs_text(350), "≈ −39 dBFS");
+        assert_eq!(dbfs_text(2000), "≈ −24 dBFS");
+        assert_eq!(dbfs_text(3277), "≈ −20 dBFS");
+        let dbfs = speech_threshold_dbfs(350).expect("finite");
+        assert!((dbfs - (-39.4307)).abs() < 0.01, "{dbfs}");
+        assert_eq!(speech_threshold_dbfs(0), None);
+        assert_eq!(speech_threshold_dbfs(-10), None);
+        assert!(
+            speech_threshold_dbfs(100).unwrap() < speech_threshold_dbfs(1000).unwrap(),
+            "a lower threshold is a quieter level"
+        );
+
+        assert_eq!(
+            expand_home("~/notes/audio", "/home/me"),
+            Some("/home/me/notes/audio".into())
+        );
+        assert_eq!(expand_home("~", "/home/me/"), Some("/home/me".into()));
+        assert_eq!(expand_home("/abs/path", "/home/me"), None);
+        assert_eq!(expand_home("~other/x", "/home/me"), None);
+        assert_eq!(expand_home("~/notes", ""), None);
+    }
+
+    #[test]
+    fn speech_threshold_must_stay_inside_the_slider_range() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.speech_threshold.replace_text("2001");
+        let errors = errors_of(&draft, &config);
+        assert!(
+            errors.iter().any(|(problem, message)| *problem
+                == Problem::Fixed(Field::SpeechThreshold)
+                && message == "Enter a whole number from 0 to 2000."),
+            "{errors:?}"
+        );
+        draft.speech_threshold.replace_text("soon");
+        let errors = errors_of(&draft, &config);
+        assert!(errors
+            .iter()
+            .any(|(problem, _)| *problem == Problem::Fixed(Field::SpeechThreshold)));
+        draft.speech_threshold.replace_text("2000");
+        let built = draft
+            .build_config(&config)
+            .expect("valid at the top of the range");
+        assert_eq!(built["audio"]["speech_threshold"], 2000);
+        draft.speech_threshold.replace_text("0");
+        let built = draft.build_config(&config).expect("valid at zero");
+        assert_eq!(built["audio"]["speech_threshold"], 0);
+    }
+
+    #[test]
+    fn keep_dir_round_trips_defaults_and_requires_a_value() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let draft = Draft::from_config(&config, &meta);
+        assert_eq!(draft.keep_dir.text, "~/notes/kept");
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["audio"]["keep_dir"], "~/notes/kept");
+
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.keep_dir.replace_text("  ~/Recordings/pushnote  ");
+        draft.keep_audio = true;
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["audio"]["keep_dir"], "~/Recordings/pushnote");
+        assert_eq!(built["audio"]["keep_audio"], true);
+
+        draft.keep_dir.replace_text("   ");
+        let errors = errors_of(&draft, &config);
+        assert!(
+            errors.iter().any(|(problem, message)| *problem == Problem::Fixed(Field::KeepDir)
+                && message == "Recordings folder is required."),
+            "{errors:?}"
+        );
+
+        // A config from before keep_dir existed gets the default folder on the next save.
+        let mut old = sample_config();
+        old["audio"].as_object_mut().unwrap().remove("keep_dir");
+        let draft = Draft::from_config(&old, &meta);
+        assert_eq!(draft.keep_dir.text, DEFAULT_KEEP_DIR);
+        let built = draft.build_config(&old).expect("valid");
+        assert_eq!(built["audio"]["keep_dir"], DEFAULT_KEEP_DIR);
+
+        // An empty string from the daemon stays empty in the form (and is flagged on save).
+        let mut blank = sample_config();
+        blank["audio"]["keep_dir"] = json!("");
+        let draft = Draft::from_config(&blank, &meta);
+        assert_eq!(draft.keep_dir.text, "");
+        let errors = errors_of(&draft, &blank);
+        assert!(errors
+            .iter()
+            .any(|(problem, _)| *problem == Problem::Fixed(Field::KeepDir)));
+    }
+
+    #[test]
+    fn hotkey_round_trips_defaults_and_validates() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let draft = Draft::from_config(&config, &meta);
+        assert_eq!(draft.hotkey_toggle.text, "Ctrl+Alt+N");
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["hotkey"]["toggle"], "Ctrl+Alt+N");
+
+        // A config from before the hotkey section gets the default; the saved payload carries it.
+        let mut old = sample_config();
+        old.as_object_mut().unwrap().remove("hotkey");
+        let draft = Draft::from_config(&old, &meta);
+        assert_eq!(draft.hotkey_toggle.text, "Meta+Alt+N");
+        let built = draft.build_config(&old).expect("valid");
+        assert_eq!(built["hotkey"], json!({"toggle": "Meta+Alt+N"}));
+
+        // Cleared (whitespace only) means disabled; other keys under `hotkey` survive.
+        let mut extra = sample_config();
+        extra["hotkey"]["future_key"] = json!("keep me");
+        let mut draft = Draft::from_config(&extra, &meta);
+        draft.hotkey_toggle.replace_text("   ");
+        let built = draft.build_config(&extra).expect("valid");
+        assert_eq!(built["hotkey"], json!({"toggle": "", "future_key": "keep me"}));
+
+        // Invalid shortcuts never reach the daemon and name the field inline.
+        let mut draft = Draft::from_config(&config, &meta);
+        for bad in ["Ctrl+Nope", "N", "Ctrl+Alt", "Ctrl+N+Alt", "Hyper+A"] {
+            draft.hotkey_toggle.replace_text(bad);
+            let errors = errors_of(&draft, &config);
+            assert!(
+                errors.iter().any(|(problem, message)| *problem == Problem::Fixed(Field::Hotkey)
+                    && message == hotkey::HOTKEY_HINT),
+                "{bad}: {errors:?}"
+            );
+        }
+        draft.hotkey_toggle.replace_text("Alt+/");
+        assert!(draft.build_config(&config).is_ok());
     }
 
     #[test]

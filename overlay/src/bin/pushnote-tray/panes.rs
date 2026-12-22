@@ -3,13 +3,19 @@
 
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, Tx, col, edit_access, edit_access_opt, el, row, spacer, text};
 
-use crate::config_model::{Field, FieldControl, SinkField, SinkInstance};
-use crate::model::{FieldKind, FieldOption};
+use crate::config_model::{
+    DEFAULT_KEEP_DIR, Field, FieldControl, SinkField, SinkInstance, SPEECH_THRESHOLD_MAX,
+    SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP, dbfs_text, expand_home, parse_speech_threshold,
+    speech_threshold_slider_value,
+};
+use crate::hotkey;
+use crate::model::{DownloadState, FieldKind, FieldOption, HotkeyStatus, ModelStatus};
 use crate::state::Pane;
 use crate::theme as t;
 use crate::widgets::{
-    card, dim, ghost_small_button, pills, row_block, row_two, section, switch, text_field,
-    text_field_opt, Choice, FieldOpts, FIELD_HEIGHT,
+    card, dim, ghost_small_button, pills, quiet_button, row_block, row_two, section, slider,
+    small_primary_button, spinner, switch, text_field, text_field_opt, Choice, FieldOpts,
+    SliderSpec, FIELD_HEIGHT,
 };
 use crate::State;
 
@@ -23,6 +29,7 @@ const NAME_FIELD_W: f32 = 180.0;
 pub fn pane(s: &State) -> El {
     match s.pane {
         Pane::Apps => apps(s),
+        Pane::Hotkey => hotkey_pane(s),
         Pane::Audio => audio(s),
         Pane::Stt => stt(s),
         Pane::Preview => preview(s),
@@ -508,7 +515,339 @@ pub fn chooser_layer(s: &State) -> El {
         .child(card_col)
 }
 
+// ---------------------------------------------------------------- Hotkey
+
+/// A keycap in the Hotkey pane ("Ctrl", "Alt", "N").
+fn hotkey_key(label: String) -> El {
+    el().h(30.0)
+        .min_w(30.0)
+        .px(9.0)
+        .radius(8.0)
+        .center()
+        .fill(t::key_fill())
+        .border(1.0, t::key_edge())
+        .child(text(label).font(t::HOTKEY_KEY).color(t::ink()))
+}
+
+/// The shortcut as keycaps; a "Disabled" pill for an empty accelerator; the raw value in the
+/// error colour when it doesn't parse.
+fn hotkey_current(s: &State) -> El {
+    let raw = s.draft.hotkey_toggle.text.trim();
+    if raw.is_empty() {
+        return el().key("hotkey-disabled")
+            .h(30.0)
+            .px(11.0)
+            .radius(8.0)
+            .center()
+            .fill(t::pill())
+            .border(1.0, t::pill_edge())
+            .child(text("Disabled").font(t::SMALL_BUTTON).color(t::ink_muted()));
+    }
+    match hotkey::parse(raw) {
+        Some(accel) => {
+            let mut caps = row().key("hotkey-keycaps").items_center().gap(6.0).flex_wrap();
+            for cap in accel.keycaps() {
+                caps = caps.child(hotkey_key(cap));
+            }
+            caps
+        }
+        None => row().key("hotkey-invalid").items_center().gap(6.0).child(
+            text(raw.to_owned())
+                .font(t::INPUT_MONO)
+                .color(t::error())
+                .wrap(),
+        ),
+    }
+}
+
+fn hotkey_pane(s: &State) -> El {
+    let raw = s.draft.hotkey_toggle.text.trim();
+    let error = s.error_for(Field::Hotkey);
+    let capturing = s.hotkey_capture.active;
+
+    let record_label = if capturing {
+        "Cancel recording"
+    } else {
+        "Record shortcut"
+    };
+    let record = quiet_button("hotkey-record", record_label, true, |s, _tx| {
+        s.toggle_hotkey_capture()
+    });
+    let clear = quiet_button("hotkey-clear", "Clear", !raw.is_empty(), |s, _tx| {
+        s.clear_hotkey()
+    });
+
+    let mut content = col()
+        .key("hotkey-controls")
+        .w_full()
+        .gap(10.0)
+        .child(
+            row()
+                .key("hotkey-current-row")
+                .w_full()
+                .min_h(34.0)
+                .items_center()
+                .gap(8.0)
+                .child(hotkey_current(s))
+                .child(spacer())
+                .child(record)
+                .child(clear),
+        );
+    if capturing {
+        content = content.child(
+            row()
+                .key("hotkey-capture")
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    el().key("hotkey-capture-dot")
+                        .size(7.0, 7.0)
+                        .radius(3.5)
+                        .fill(t::amber()),
+                )
+                .child(
+                    text("Press keys…")
+                        .font(t::MODEL_STATUS)
+                        .color(t::ink()),
+                )
+                .child(
+                    el().h(24.0)
+                        .px(7.0)
+                        .radius(6.0)
+                        .center()
+                        .fill(t::key_fill())
+                        .border(1.0, t::key_edge())
+                        .child(text("Esc").font(t::KEYCAP).color(t::ink_soft())),
+                )
+                .child(text("to cancel").font(t::DESC).color(t::ink_muted())),
+        );
+        if let Some(hint) = &s.hotkey_capture.hint {
+            content = content.child(
+                el().key("hotkey-capture-hint").child(
+                    text(hint.clone())
+                        .font(t::DESC)
+                        .color(t::amber())
+                        .wrap(),
+                ),
+            );
+        }
+    }
+    if let Some(error) = error {
+        content = content.child(
+            el().key("hotkey-error")
+                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+        );
+    }
+
+    let shortcut = section(
+        "hotkey-section",
+        "Shortcut",
+        vec![row_block(
+            "row-hotkey-toggle",
+            "Toggle recording",
+            Some("Global shortcut for start, stop and cancel. Applied by the tray icon when you save; if another app already owns the combination, the tray shows it as unavailable."),
+            content,
+        )],
+    );
+
+    // What the tray's listener is actually doing right now (the tray and Settings share a process).
+    let status_row = match &s.hotkey_status {
+        HotkeyStatus::Unknown => None,
+        HotkeyStatus::Active(accel) => Some(row_two(
+            "row-hotkey-tray",
+            "Tray",
+            None,
+            None,
+            row()
+                .key("hotkey-tray-state")
+                .items_center()
+                .gap(7.0)
+                .child(
+                    el().key("hotkey-tray-dot")
+                        .size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(t::amber())
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(format!("Grabbing {accel}"))
+                        .font(t::MODEL_STATUS)
+                        .color(t::ink_soft()),
+                ),
+        )),
+        HotkeyStatus::Disabled => Some(row_two(
+            "row-hotkey-tray",
+            "Tray",
+            None,
+            None,
+            row()
+                .key("hotkey-tray-state")
+                .items_center()
+                .child(
+                    text("No shortcut grabbed")
+                        .font(t::MODEL_STATUS)
+                        .color(t::ink_muted()),
+                ),
+        )),
+        HotkeyStatus::Unavailable(reason) => Some(row_two(
+            "row-hotkey-tray",
+            "Tray",
+            None,
+            None,
+            row()
+                .key("hotkey-tray-state")
+                .items_center()
+                .gap(7.0)
+                .child(
+                    el().key("hotkey-tray-dot")
+                        .size(6.0, 6.0)
+                        .radius(3.0)
+                        .fill(t::error())
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(format!("Unavailable — {reason}"))
+                        .font(t::MODEL_STATUS)
+                        .color(t::error())
+                        .max_w(330.0)
+                        .wrap(),
+                ),
+        )),
+    };
+    let mut sections = vec![shortcut];
+    if let Some(row) = status_row {
+        sections.push(section(
+            "hotkey-status-section",
+            "Tray status",
+            vec![row],
+        ));
+    }
+    let mut body = col().key("hotkey-body").w_full().gap(10.0).children(sections);
+    body = body.child(
+        text("Default is Meta+Alt+N. Ctrl+Alt+N is a common alternative — handy when Meta is taken by the desktop or a key is broken.".to_owned())
+            .key("hotkey-default-note")
+            .font(t::DESC)
+            .color(t::ink_muted())
+            .wrap(),
+    );
+    pane_col("pane-hotkey", vec![body])
+}
+
 // ---------------------------------------------------------------- Audio
+
+/// Hint under the speech threshold title.
+const THRESHOLD_HINT: &str = "RMS amplitude of a 100 ms block (int16 scale). Lower = more sensitive. Default 350 ≈ −39 dBFS.";
+
+/// The speech threshold: slider (0–2000, step 10), an exact-value field, and the level in dBFS.
+fn threshold_row(s: &State) -> El {
+    let error = s.error_for(Field::SpeechThreshold);
+    let parsed = parse_speech_threshold(&s.draft.speech_threshold.text);
+    let value = speech_threshold_slider_value(&s.draft.speech_threshold.text);
+    let slider = slider(
+        SliderSpec {
+            key: "slider-speech-threshold",
+            label: "Speech threshold",
+            value,
+            min: SPEECH_THRESHOLD_MIN,
+            max: SPEECH_THRESHOLD_MAX,
+            step: SPEECH_THRESHOLD_STEP,
+        },
+        |s: &mut State, value: i64| s.set_speech_threshold(value),
+        |s: &mut State, delta: i32| s.nudge_speech_threshold(delta),
+        |s: &mut State, end: bool| s.limit_speech_threshold(end),
+    );
+    let field = text_field(
+        "field-speech-threshold",
+        "Speech threshold value",
+        &s.draft.speech_threshold,
+        edit_access(|s: &mut State| &mut s.draft.speech_threshold),
+        FieldOpts::new(64.0)
+            .mono()
+            .placeholder("350")
+            .error(error.is_some()),
+    );
+    let dbfs = match parsed {
+        Some(level) if (SPEECH_THRESHOLD_MIN..=SPEECH_THRESHOLD_MAX).contains(&level) => {
+            dbfs_text(level)
+        }
+        _ => "—".to_owned(),
+    };
+    let mut body = col()
+        .key("row-speech-threshold")
+        .w_full()
+        .px(12.0)
+        .py(11.0)
+        .gap(3.0)
+        .child(text("Speech threshold").font(t::ROW).color(t::ink()))
+        .child(
+            text(THRESHOLD_HINT)
+                .font(t::DESC)
+                .color(t::ink_muted())
+                .wrap(),
+        )
+        .child(el().h(5.0))
+        .child(
+            row()
+                .key("threshold-controls")
+                .w_full()
+                .items_center()
+                .gap(10.0)
+                .child(slider)
+                .child(field)
+                .child(
+                    text(dbfs)
+                        .key("threshold-dbfs")
+                        .w(84.0)
+                        .font(t::DBFS)
+                        .color(t::ink_muted()),
+                ),
+        );
+    if let Some(error) = error {
+        body = body.child(
+            text(error.to_owned())
+                .font(t::ERROR)
+                .color(t::error())
+                .wrap(),
+        );
+    }
+    body
+}
+
+/// Where kept recordings go. Dimmed and locked while Keep recordings is off.
+fn keep_dir_row(s: &State) -> El {
+    let enabled = s.draft.keep_audio;
+    let error = s.error_for(Field::KeepDir);
+    let field = text_field(
+        "field-keep-dir",
+        "Recordings folder",
+        &s.draft.keep_dir,
+        edit_access(|s: &mut State| &mut s.draft.keep_dir),
+        FieldOpts::new(260.0)
+            .mono()
+            .placeholder(DEFAULT_KEEP_DIR)
+            .disabled(!enabled)
+            .error(error.is_some()),
+    );
+    let mut control = col().gap(4.0).items_end().child(field);
+    let home = std::env::var("HOME").unwrap_or_default();
+    if let Some(resolved) = expand_home(&s.draft.keep_dir.text, &home) {
+        control = control.child(
+            text(format!("→ {resolved}"))
+                .key("keep-dir-resolved")
+                .max_w(260.0)
+                .font(t::FOOT_MONO)
+                .color(t::ink_faint())
+                .truncate_middle(),
+        );
+    }
+    let desc = "Kept recordings move here as YYYY-MM-DD_HHMMSS_<id>.wav. A folder on disk, not the runtime temp dir.";
+    let dimmed = !enabled && error.is_none();
+    dim(
+        row_two("row-keep-dir", "Recordings folder", Some(desc), error, control),
+        dimmed,
+    )
+}
 
 fn audio(s: &State) -> El {
     let current = s.draft.audio_source.text.trim().to_owned();
@@ -562,18 +901,7 @@ fn audio(s: &State) -> El {
         "capture-section",
         "Capture",
         vec![
-            number_row(
-                s,
-                "row-speech-threshold",
-                "Speech threshold",
-                Some("Volume that counts as speech. Lower it if your voice gets cut off."),
-                Field::SpeechThreshold,
-                92.0,
-                None,
-                false,
-                &s.draft.speech_threshold,
-                edit_access(|s: &mut State| &mut s.draft.speech_threshold),
-            ),
+            threshold_row(s),
             number_row(
                 s,
                 "row-silence-hold",
@@ -617,6 +945,7 @@ fn audio(s: &State) -> El {
                 None,
                 keep_audio,
             ),
+            keep_dir_row(s),
         ],
     );
 
@@ -633,11 +962,212 @@ fn device_label(id: &str) -> String {
     }
 }
 
+/// A small amber dot before "Downloaded" (matches the dots on cached model pills).
+fn cached_dot() -> El {
+    el().key("stt-dot")
+        .size(6.0, 6.0)
+        .radius(3.0)
+        .fill(t::amber())
+        .a11y_hidden()
+}
+
+/// A spinner and a line of text ("Downloading medium…").
+fn activity_line(key: &'static str, label: String, color: Color) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .items_center()
+        .gap(7.0)
+        .child(spinner(format!("{key}-spin")))
+        .child(
+            text(label)
+                .font(t::DESC)
+                .color(color)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+/// The cache / download panel under the model picker. Covers the selected model's state, the
+/// Download button, any download running for another model, the latest job's failure, a refused
+/// request, and where the daemon caches models.
+fn model_status_area(s: &State, selected: &str) -> El {
+    let data = s.stt.data.as_ref();
+    let fetch_error = s.stt.fetch_error.as_deref();
+    let download_error = s.stt.download_error.as_deref();
+    if data.is_none() && fetch_error.is_none() && download_error.is_none() {
+        return el().key("stt-status-none").h(0.0);
+    }
+    let selected = selected.trim();
+    let status = s.stt_status(selected);
+    let requesting_this = !selected.is_empty() && s.stt.requesting.as_deref() == Some(selected);
+    let mut lines: Vec<El> = Vec::new();
+
+    // The selected model: Downloaded, Downloading, or Not downloaded + Download.
+    let mut left = row()
+        .key("stt-selected-state")
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(7.0);
+    match status {
+        ModelStatus::Downloaded => {
+            left = left
+                .child(cached_dot())
+                .child(text("Downloaded").font(t::MODEL_STATUS).color(t::ink_soft()));
+        }
+        ModelStatus::Downloading => {
+            left = left
+                .child(spinner("stt-spinner-selected"))
+                .child(
+                    text(format!("Downloading {selected}…"))
+                        .font(t::MODEL_STATUS)
+                        .color(t::ink())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                );
+        }
+        ModelStatus::NotDownloaded if requesting_this => {
+            left = left
+                .child(spinner("stt-spinner-selected"))
+                .child(
+                    text("Starting download…".to_owned())
+                        .font(t::MODEL_STATUS)
+                        .color(t::ink())
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .wrap(),
+                );
+        }
+        ModelStatus::NotDownloaded => {
+            left = left.child(
+                text("Not downloaded")
+                    .font(t::MODEL_STATUS)
+                    .color(t::ink_muted()),
+            );
+        }
+        ModelStatus::Empty | ModelStatus::Unknown => {}
+    }
+    if !matches!(status, ModelStatus::Empty | ModelStatus::Unknown) {
+        let mut line = row()
+            .key("stt-selected")
+            .w_full()
+            .items_center()
+            .gap(10.0)
+            .child(left);
+        if matches!(status, ModelStatus::NotDownloaded | ModelStatus::Downloading) {
+            // While a download runs the button stays in place but disabled.
+            let can = s.stt_can_download(selected);
+            line = line.child(small_primary_button(
+                "download-model",
+                "Download",
+                can,
+                |s: &mut State, _tx: &mut Tx| {
+                    let model = s.draft.stt_model.text.trim().to_owned();
+                    s.request_download(&model);
+                },
+            ));
+        }
+        lines.push(line);
+    }
+
+    // A download (or a request not yet answered) for another model while this one is idle.
+    if let Some(job) = s.stt_active_job() {
+        if job.model != selected {
+            lines.push(activity_line(
+                "stt-job",
+                format!("Downloading {}…", job.model),
+                t::ink_soft(),
+            ));
+        }
+    } else if let Some(pending) = &s.stt.requesting {
+        if pending != selected {
+            lines.push(activity_line(
+                "stt-pending",
+                format!("Starting download of {pending}…"),
+                t::ink_muted(),
+            ));
+        }
+    }
+
+    // The latest job's failure (the daemon keeps it until the next download starts).
+    if let Some(job) = data
+        .and_then(|data| data.job.as_ref())
+        .filter(|job| job.state == DownloadState::Error)
+    {
+        let message = job
+            .error
+            .clone()
+            .unwrap_or_else(|| "the download failed".to_owned());
+        let line = if job.model == selected {
+            format!("Download failed: {message}")
+        } else {
+            format!("Download of {} failed: {message}", job.model)
+        };
+        lines.push(
+            el().key("stt-job-error")
+                .child(text(line).font(t::DESC).color(t::error()).wrap()),
+        );
+    }
+
+    // A refused stt.download call, then a failed cache check.
+    if let Some(error) = download_error {
+        lines.push(
+            el().key("stt-download-error")
+                .child(text(error.to_owned()).font(t::DESC).color(t::error()).wrap()),
+        );
+    }
+    if let Some(error) = fetch_error {
+        lines.push(
+            el().key("stt-fetch-error")
+                .child(text(error.to_owned()).font(t::DESC).color(t::error()).wrap()),
+        );
+    }
+
+    // Where models live on disk.
+    if let Some(dir) = data
+        .map(|data| data.download_dir.as_str())
+        .filter(|dir| !dir.is_empty())
+    {
+        lines.push(
+            el().key("stt-download-dir").child(
+                text(format!("Models are cached in {dir}"))
+                    .font(t::FOOT_MONO)
+                    .color(t::ink_faint())
+                    .w_full()
+                    .truncate_middle(),
+            ),
+        );
+    }
+
+    if lines.is_empty() {
+        return el().key("stt-status-none").h(0.0);
+    }
+    col().key("stt-status")
+        .w_full()
+        .gap(6.0)
+        .px(11.0)
+        .py(9.0)
+        .radius(10.0)
+        .fill(t::pill())
+        .border(1.0, t::pill_edge())
+        .children(lines)
+}
+
 fn stt(s: &State) -> El {
     let model_now = s.draft.stt_model.text.trim().to_owned();
-    let mut model_choices = Choice::from_ids(&s.meta.stt_models, str::to_owned);
+    let mut model_choices: Vec<Choice> = Choice::from_ids(&s.meta.stt_models, str::to_owned)
+        .into_iter()
+        .map(|choice| {
+            let cached = s.stt_cached(&choice.id);
+            choice.dot(cached)
+        })
+        .collect();
     if !model_now.is_empty() && !model_choices.iter().any(|choice| choice.id == model_now) {
-        model_choices.insert(0, Choice::new(model_now.clone(), model_now.clone()));
+        let cached = s.stt_cached(&model_now);
+        model_choices.insert(0, Choice::new(model_now.clone(), model_now.clone()).dot(cached));
     }
     let model_picker = pills("stt-models", model_choices, &model_now, false, |s, id| {
         s.draft.stt_model.replace_text(id);
@@ -663,10 +1193,11 @@ fn stt(s: &State) -> El {
                 .wrap(),
         );
     }
+    model_content = model_content.child(model_status_area(s, &model_now));
     let model_block = row_block(
         "row-stt-model",
         "Model",
-        Some("The Whisper model the daemon keeps loaded. Larger models are more accurate and take longer to load."),
+        Some("The Whisper model the daemon keeps loaded. Larger models are more accurate and slower to load — download one now to skip the wait on the first note."),
         model_content,
     );
 

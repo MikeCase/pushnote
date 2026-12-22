@@ -462,12 +462,58 @@ pub struct ConfigBundle {
     pub meta: Meta,
 }
 
-/// Tray menu for a status: a disabled status line (plus a queue line when there is one), then
-/// the actions.
-pub fn tray_menu(status: &DaemonStatus) -> Vec<TrayItem> {
-    let mut items = vec![TrayItem::action("status", status.summary()).enabled(false)];
+/// How the tray's global shortcut grab is doing, as reported by the X11 listener.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HotkeyStatus {
+    /// Nothing reported yet (before the first grab attempt); the tray looks as usual.
+    #[default]
+    Unknown,
+    /// Grabbed for this accelerator (canonical text, for example `Ctrl+Alt+N`).
+    Active(String),
+    /// The configured shortcut is empty: nothing is grabbed.
+    Disabled,
+    /// Couldn't grab: another app owns the combination, there is no X11 display, or the
+    /// accelerator couldn't be mapped. The string is a short human-readable reason.
+    Unavailable(String),
+}
+
+impl HotkeyStatus {
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self, HotkeyStatus::Unavailable(_))
+    }
+
+    pub fn unavailable_reason(&self) -> Option<&str> {
+        match self {
+            HotkeyStatus::Unavailable(reason) => Some(reason),
+            _ => None,
+        }
+    }
+}
+
+/// The toggle accelerator from a config object: `hotkey.toggle`, or the default when the daemon
+/// doesn't send the section (an older daemon). An empty string means the shortcut is disabled.
+pub fn hotkey_from_config(config: &Value) -> String {
+    config
+        .get("hotkey")
+        .and_then(|hotkey| hotkey.get("toggle"))
+        .and_then(Value::as_str)
+        .map(|toggle| toggle.trim().to_owned())
+        .unwrap_or_else(|| crate::hotkey::DEFAULT_ACCELERATOR.to_owned())
+}
+
+/// Tray menu for a status: a disabled status line (plus a queue line when there is one, and the
+/// reason when the hotkey couldn't be grabbed), then the actions.
+pub fn tray_menu(status: &DaemonStatus, hotkey: &HotkeyStatus) -> Vec<TrayItem> {
+    let mut summary = status.summary();
+    if hotkey.is_unavailable() {
+        summary.push_str(" · hotkey unavailable");
+    }
+    let mut items = vec![TrayItem::action("status", summary).enabled(false)];
     if let Some(queued) = status.queued_text() {
         items.push(TrayItem::action("queued", queued).enabled(false));
+    }
+    if let Some(reason) = hotkey.unavailable_reason() {
+        items.push(TrayItem::action("hotkey", format!("Hotkey: {reason}")).enabled(false));
     }
     items.push(TrayItem::Separator);
     items.push(TrayItem::action("settings", "Settings…"));
@@ -477,10 +523,177 @@ pub fn tray_menu(status: &DaemonStatus) -> Vec<TrayItem> {
     items
 }
 
-pub fn tray_tooltip(status: &DaemonStatus) -> String {
-    match status.queued_text() {
-        Some(queued) => format!("{} · {queued}", status.summary()),
-        None => status.summary(),
+/// "Pushnote — Idle", plus the queue and, when the grab failed, "hotkey unavailable".
+pub fn tray_tooltip(status: &DaemonStatus, hotkey: &HotkeyStatus) -> String {
+    let mut text = status.summary();
+    if let Some(queued) = status.queued_text() {
+        text.push_str(" · ");
+        text.push_str(&queued);
+    }
+    if hotkey.is_unavailable() {
+        text.push_str(" · hotkey unavailable");
+    }
+    text
+}
+
+// ---------------------------------------------------------------- speech models
+
+/// One model from `{"cmd":"stt.models"}`: its id and whether its files are already cached.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SttModel {
+    pub id: String,
+    pub cached: bool,
+}
+
+/// What a model download job is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    Downloading,
+    Done,
+    Error,
+}
+
+/// The latest (or current) model download job. The daemon keeps it at `done` or `error` until
+/// the next download starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadJob {
+    pub model: String,
+    pub state: DownloadState,
+    pub error: Option<String>,
+}
+
+/// The reply to `{"cmd":"stt.models"}`: the suggested models with their cache state, the latest
+/// download job, and the folder the daemon caches models in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SttModels {
+    pub models: Vec<SttModel>,
+    pub job: Option<DownloadJob>,
+    pub download_dir: String,
+}
+
+impl SttModels {
+    /// Parse an `stt.models` reply; `Err` carries the daemon's (or a generic) message.
+    pub fn from_reply(reply: &Value) -> Result<Self, String> {
+        if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(ipc::reply_error(
+                reply,
+                "the daemon couldn't list the speech models",
+            ));
+        }
+        let models = reply
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        let id = item.get("id").and_then(Value::as_str)?.trim();
+                        if id.is_empty() {
+                            return None;
+                        }
+                        Some(SttModel {
+                            id: id.to_owned(),
+                            cached: item.get("cached").and_then(Value::as_bool).unwrap_or(false),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            models,
+            job: reply.get("job").and_then(parse_download_job),
+            download_dir: reply
+                .get("download_dir")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_owned(),
+        })
+    }
+
+    /// Whether `id`'s files are cached, or the latest job finished downloading it.
+    pub fn is_cached(&self, id: &str) -> bool {
+        self.models.iter().any(|model| model.id == id && model.cached)
+            || self
+                .job
+                .as_ref()
+                .is_some_and(|job| job.model == id && job.state == DownloadState::Done)
+    }
+}
+
+fn parse_download_job(value: &Value) -> Option<DownloadJob> {
+    let model = value.get("model").and_then(Value::as_str)?.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let state = match value.get("state").and_then(Value::as_str)?.trim() {
+        "downloading" => DownloadState::Downloading,
+        "done" => DownloadState::Done,
+        "error" => DownloadState::Error,
+        _ => return None,
+    };
+    let error = value
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(str::to_owned);
+    Some(DownloadJob {
+        model: model.to_owned(),
+        state,
+        error,
+    })
+}
+
+/// Parse an `stt.download` reply: the accepted job, or the daemon's reason (for example a
+/// download already running for another model).
+pub fn download_from_reply(reply: &Value) -> Result<DownloadJob, String> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ipc::reply_error(
+            reply,
+            "the daemon couldn't start the download",
+        ));
+    }
+    reply
+        .get("job")
+        .and_then(parse_download_job)
+        .ok_or_else(|| "the daemon sent no download job".to_owned())
+}
+
+/// What the STT pane shows for the selected model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelStatus {
+    /// The model field is empty.
+    Empty,
+    /// No `stt.models` reply yet.
+    Unknown,
+    /// Cached on disk (or the latest job finished downloading it).
+    Downloaded,
+    /// Not cached; the Download button is available.
+    NotDownloaded,
+    /// A download of this model is running.
+    Downloading,
+}
+
+/// The selected model's cache / download status under the model picker.
+pub fn selected_model_status(stt: Option<&SttModels>, selected: &str) -> ModelStatus {
+    let selected = selected.trim();
+    if selected.is_empty() {
+        return ModelStatus::Empty;
+    }
+    let Some(stt) = stt else {
+        return ModelStatus::Unknown;
+    };
+    if stt
+        .job
+        .as_ref()
+        .is_some_and(|job| job.model == selected && job.state == DownloadState::Downloading)
+    {
+        ModelStatus::Downloading
+    } else if stt.is_cached(selected) {
+        ModelStatus::Downloaded
+    } else {
+        ModelStatus::NotDownloaded
     }
 }
 
@@ -576,7 +789,7 @@ mod tests {
             Some("2 notes queued · 1 failed")
         );
         assert_eq!(
-            tray_tooltip(&recording),
+            tray_tooltip(&recording, &HotkeyStatus::Unknown),
             "Pushnote — Recording… · 2 notes queued · 1 failed"
         );
 
@@ -604,7 +817,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            ids(&tray_menu(&down)),
+            ids(&tray_menu(&down, &HotkeyStatus::Unknown)),
             ["status", "settings", "retry", "quit"]
         );
         let busy = DaemonStatus {
@@ -614,9 +827,68 @@ mod tests {
             failed: 0,
         };
         assert_eq!(
-            ids(&tray_menu(&busy)),
+            ids(&tray_menu(&busy, &HotkeyStatus::Unknown)),
             ["status", "queued", "settings", "retry", "quit"]
         );
+        // A normal grab (or none configured) leaves the menu and tooltip as they were.
+        for quiet in [HotkeyStatus::Active("Ctrl+Alt+N".into()), HotkeyStatus::Disabled] {
+            assert_eq!(
+                ids(&tray_menu(&busy, &quiet)),
+                ["status", "queued", "settings", "retry", "quit"]
+            );
+            assert_eq!(
+                tray_tooltip(&busy, &quiet),
+                "Pushnote — Recording… · 1 note queued"
+            );
+        }
+        // An unavailable grab is named in the status line, the tooltip, and a menu line with
+        // the reason so the conflict is obvious.
+        let unavailable = HotkeyStatus::Unavailable("Ctrl+Alt+N is already taken by another app".into());
+        assert!(unavailable.is_unavailable());
+        let menu = tray_menu(&busy, &unavailable);
+        assert_eq!(ids(&menu), ["status", "queued", "hotkey", "settings", "retry", "quit"]);
+        let text = |item: &TrayItem| match item {
+            TrayItem::Action { label, .. } => Some(label.clone()),
+            _ => None,
+        };
+        assert_eq!(text(&menu[0]).as_deref(), Some("Pushnote — Recording… · hotkey unavailable"));
+        assert_eq!(
+            text(&menu[2]).as_deref(),
+            Some("Hotkey: Ctrl+Alt+N is already taken by another app")
+        );
+        assert_eq!(
+            tray_tooltip(&busy, &unavailable),
+            "Pushnote — Recording… · 1 note queued · hotkey unavailable"
+        );
+        assert_eq!(
+            unavailable.unavailable_reason(),
+            Some("Ctrl+Alt+N is already taken by another app")
+        );
+        assert_eq!(HotkeyStatus::Disabled.unavailable_reason(), None);
+    }
+
+    #[test]
+    fn hotkey_from_config_reads_toggle_or_defaults() {
+        assert_eq!(
+            hotkey_from_config(&json!({"hotkey": {"toggle": "Ctrl+Alt+N"}})),
+            "Ctrl+Alt+N"
+        );
+        assert_eq!(
+            hotkey_from_config(&json!({"hotkey": {"toggle": "  Shift+F9  "}})),
+            "Shift+F9"
+        );
+        assert_eq!(
+            hotkey_from_config(&json!({"hotkey": {"toggle": ""}})),
+            "",
+            "empty disables the shortcut"
+        );
+        assert_eq!(
+            hotkey_from_config(&json!({})),
+            "Meta+Alt+N",
+            "an older daemon without the section gets the default"
+        );
+        assert_eq!(hotkey_from_config(&json!({"hotkey": {"toggle": 5}})), "Meta+Alt+N");
+        assert_eq!(hotkey_from_config(&json!({"hotkey": null})), "Meta+Alt+N");
     }
 
     #[test]
@@ -701,6 +973,176 @@ mod tests {
         assert_eq!(webhook.fields[0].key, "url");
         assert!(webhook.fields[0].required);
         assert_eq!(webhook.fields[2].kind, FieldKind::Number);
+    }
+
+    #[test]
+    fn stt_models_reply_parses_cache_job_and_dir() {
+        let reply = json!({
+            "ok": true,
+            "models": [
+                {"id": "large-v3-turbo", "cached": true},
+                {"id": "medium", "cached": false},
+                {"id": "", "cached": true},
+                {"cached": true},
+                {"id": "small"}
+            ],
+            "job": {"model": "medium", "state": "downloading", "error": null},
+            "download_dir": "/home/me/.cache/huggingface/hub",
+        });
+        let stt = SttModels::from_reply(&reply).expect("parsed");
+        let ids: Vec<&str> = stt.models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["large-v3-turbo", "medium", "small"]);
+        assert!(stt.is_cached("large-v3-turbo"));
+        assert!(!stt.is_cached("medium"));
+        assert!(!stt.is_cached("small"), "a missing cached flag means not cached");
+        assert!(!stt.is_cached("nope"));
+        let job = stt.job.as_ref().expect("job");
+        assert_eq!(job.model, "medium");
+        assert_eq!(job.state, DownloadState::Downloading);
+        assert_eq!(job.error, None);
+        assert_eq!(stt.download_dir, "/home/me/.cache/huggingface/hub");
+
+        // No job, no directory: still a valid reply.
+        let empty = SttModels::from_reply(&json!({"ok": true, "models": []})).expect("parsed");
+        assert!(empty.models.is_empty() && empty.job.is_none() && empty.download_dir.is_empty());
+
+        // Error states carry their message; an unknown state or a job without a model is ignored.
+        let failed = SttModels::from_reply(&json!({
+            "ok": true,
+            "models": [],
+            "job": {"model": "medium", "state": "error", "error": " read timed out "},
+        }))
+        .expect("parsed");
+        let job = failed.job.expect("job");
+        assert_eq!(job.state, DownloadState::Error);
+        assert_eq!(job.error.as_deref(), Some("read timed out"));
+        let done = SttModels::from_reply(&json!({
+            "ok": true, "models": [{"id": "medium", "cached": false}],
+            "job": {"model": "medium", "state": "done"},
+        }))
+        .expect("parsed");
+        assert!(
+            done.is_cached("medium"),
+            "a done job means the model is cached even before the list catches up"
+        );
+        for bad in [
+            json!({"ok": true, "job": {"model": "medium", "state": "weird"}}),
+            json!({"ok": true, "job": {"model": " ", "state": "done"}}),
+            json!({"ok": true, "job": "downloading"}),
+        ] {
+            let parsed = SttModels::from_reply(&bad).expect("parsed");
+            assert!(parsed.job.is_none(), "{bad}");
+        }
+
+        let refused = SttModels::from_reply(&json!({"ok": false, "error": "models unavailable"}))
+            .expect_err("not ok");
+        assert_eq!(refused, "models unavailable");
+    }
+
+    #[test]
+    fn download_reply_parses_accepted_job_and_refusal() {
+        let job = download_from_reply(&json!({
+            "ok": true,
+            "job": {"model": "medium", "state": "downloading", "error": null},
+        }))
+        .expect("accepted");
+        assert_eq!(job.model, "medium");
+        assert_eq!(job.state, DownloadState::Downloading);
+
+        // Already cached: the daemon answers done without downloading.
+        let cached = download_from_reply(&json!({
+            "ok": true,
+            "job": {"model": "large-v3-turbo", "state": "done", "error": null},
+        }))
+        .expect("accepted");
+        assert_eq!(cached.state, DownloadState::Done);
+
+        let busy = download_from_reply(&json!({
+            "ok": false,
+            "error": "a download is already running (medium)",
+        }))
+        .expect_err("refused");
+        assert_eq!(busy, "a download is already running (medium)");
+        assert_eq!(
+            download_from_reply(&json!({"ok": true})).expect_err("no job"),
+            "the daemon sent no download job"
+        );
+        assert_eq!(
+            download_from_reply(&json!({"ok": false})).expect_err("no message"),
+            "the daemon couldn't start the download"
+        );
+    }
+
+    #[test]
+    fn selected_model_status_tracks_cache_jobs_and_custom_ids() {
+        assert_eq!(selected_model_status(None, "medium"), ModelStatus::Unknown);
+        assert_eq!(
+            selected_model_status(None, "  "),
+            ModelStatus::Empty,
+            "an empty model field has no status"
+        );
+        let mut stt = SttModels::from_reply(&json!({
+            "ok": true,
+            "models": [
+                {"id": "large-v3-turbo", "cached": true},
+                {"id": "medium", "cached": false}
+            ],
+            "job": null,
+        }))
+        .expect("parsed");
+        assert_eq!(
+            selected_model_status(Some(&stt), " large-v3-turbo "),
+            ModelStatus::Downloaded
+        );
+        assert_eq!(
+            selected_model_status(Some(&stt), "medium"),
+            ModelStatus::NotDownloaded
+        );
+        assert_eq!(
+            selected_model_status(Some(&stt), "tiny-custom"),
+            ModelStatus::NotDownloaded,
+            "a custom id works the same way"
+        );
+
+        stt.job = Some(DownloadJob {
+            model: "medium".into(),
+            state: DownloadState::Downloading,
+            error: None,
+        });
+        assert_eq!(
+            selected_model_status(Some(&stt), "medium"),
+            ModelStatus::Downloading
+        );
+        assert_eq!(
+            selected_model_status(Some(&stt), "large-v3-turbo"),
+            ModelStatus::Downloaded,
+            "selecting another model while one downloads keeps its own status"
+        );
+        assert_eq!(
+            selected_model_status(Some(&stt), "tiny-custom"),
+            ModelStatus::NotDownloaded
+        );
+
+        stt.job = Some(DownloadJob {
+            model: "medium".into(),
+            state: DownloadState::Error,
+            error: Some("boom".into()),
+        });
+        assert_eq!(
+            selected_model_status(Some(&stt), "medium"),
+            ModelStatus::NotDownloaded,
+            "a failed download leaves the model available to retry"
+        );
+
+        stt.job = Some(DownloadJob {
+            model: "tiny-custom".into(),
+            state: DownloadState::Done,
+            error: None,
+        });
+        assert_eq!(
+            selected_model_status(Some(&stt), "tiny-custom"),
+            ModelStatus::Downloaded
+        );
     }
 
     #[test]

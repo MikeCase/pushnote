@@ -21,10 +21,24 @@ const TIME: TextStyle = TextStyle::new(12.0, 500.0).mono();
 const KEYCAP: TextStyle = TextStyle::new(10.0, 500.0).mono();
 const HINT: TextStyle = TextStyle::new(11.5, 400.0);
 
-#[derive(Default)]
+/// Longest accelerator that still fits in the pill's keycap; longer ones show a short phrase.
+const HOTKEY_MAX_CHARS: usize = 16;
+
 pub struct Pill {
     pub seconds: u64,
+    /// The configured toggle shortcut, shown in the "to stop" hint while recording.
+    pub hotkey: String,
     pub handle: Option<OverlayHandle<Pill>>,
+}
+
+impl Default for Pill {
+    fn default() -> Self {
+        Self {
+            seconds: 0,
+            hotkey: crate::hotkey::DEFAULT_ACCELERATOR.to_owned(),
+            handle: None,
+        }
+    }
 }
 
 pub fn window_size() -> (f32, f32) {
@@ -36,6 +50,38 @@ pub fn window_size() -> (f32, f32) {
 
 pub fn view(p: &Pill, _cx: &mut Cx<Pill>) -> El {
     let clock = format!("{}:{:02}", p.seconds / 60, p.seconds % 60);
+    let mut strip = row()
+        .key("pill")
+        .w_full()
+        .h_full()
+        .radius(22.0)
+        .fill(t::card())
+        .border(1.0, t::card_edge())
+        .shadow(10.0, 26.0, t::shadow())
+        .shadow(2.0, 5.0, t::contact())
+        .px(16.0)
+        .gap(9.0)
+        .items_center()
+        .justify_center()
+        .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
+        .child(tally())
+        .child(text("Recording").font(RECORDING).color(t::ink()))
+        .child(text(clock).font(TIME).color(t::amber()).w(32.0))
+        .child(el().key("pill-rule").w(1.0).h(16.0).fill(t::separator()));
+    let hotkey = p.hotkey.trim();
+    if hotkey.is_empty() {
+        // Shortcut disabled: nothing to press, just the word "to stop" stays out of this.
+        strip = strip.child(text("to stop").font(HINT).color(t::ink_muted()));
+    } else if hotkey.chars().count() <= HOTKEY_MAX_CHARS {
+        strip = strip
+            .child(keycap(hotkey.to_owned()))
+            .child(text("to stop").font(HINT).color(t::ink_muted()));
+    } else {
+        // A long chord doesn't fit in the 332 pt pill: name the action instead of clipping it.
+        strip = strip
+            .child(text("press the shortcut").font(HINT).color(t::ink_muted()))
+            .child(text("to stop").font(HINT).color(t::ink_muted()));
+    }
     col()
         .key("stage")
         .w_full()
@@ -43,31 +89,10 @@ pub fn view(p: &Pill, _cx: &mut Cx<Pill>) -> El {
         .pt(SHADOW_PAD.1)
         .px(SHADOW_PAD.0)
         .pb(SHADOW_PAD.2)
-        .child(
-            row()
-                .key("pill")
-                .w_full()
-                .h_full()
-                .radius(22.0)
-                .fill(t::card())
-                .border(1.0, t::card_edge())
-                .shadow(10.0, 26.0, t::shadow())
-                .shadow(2.0, 5.0, t::contact())
-                .px(16.0)
-                .gap(9.0)
-                .items_center()
-                .justify_center()
-                .transition(Transition::offset(0.0, -10.0).combined(Transition::opacity()))
-                .child(tally())
-                .child(text("Recording").font(RECORDING).color(t::ink()))
-                .child(text(clock).font(TIME).color(t::amber()).w(32.0))
-                .child(el().key("pill-rule").w(1.0).h(16.0).fill(t::separator()))
-                .child(keycap("Meta+Alt+N"))
-                .child(text("to stop").font(HINT).color(t::ink_muted())),
-        )
+        .child(strip)
 }
 
-fn keycap(label: &'static str) -> El {
+fn keycap(label: String) -> El {
     el().h(20.0)
         .px(6.0)
         .radius(5.0)
