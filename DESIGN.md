@@ -1,12 +1,13 @@
-# Voice Notes — design doc
+# Sotto — design doc
 
 A push-to-talk scratchpad for the desktop. Hit a hotkey, say the thing, confirm
 the transcript, and it lands as a dated bullet in whatever note app(s) you use —
 tagged with the repo, branch, file, and window you were looking at when you
 pressed the key.
 
-Working title: `voice-notes`. Nothing here is committed yet; this is the
-"is this a good idea and what shape should it take" pass.
+Working title: `sotto` (from *sotto voce* — in a low voice). Nothing here is
+committed yet; this is the "is this a good idea and what shape should it
+take" pass.
 
 ## 1. What it is, what it isn't
 
@@ -97,7 +98,7 @@ before it's written. If a provider errors, it just contributes nothing — a not
 is never blocked on context.
 
 **Vocabulary for STT biasing** comes from the same snapshot: repo name, branch,
-current filename, plus an optional per-repo `.voice-notes.toml` with a
+current filename, plus an optional per-repo `.sotto.toml` with a
 `terms = ["cobra-fang", "kwriteconfig5", ...]` list. That's the main fix for
 Whisper mangling identifiers. Later: harvest identifiers from the open file
 with a cheap regex.
@@ -109,7 +110,7 @@ with a cheap regex.
   The model stays loaded in the daemon — cold load is the only slow part.
 - **Audio path:** capture 16 kHz mono s16le from the configured PipeWire source
   via `parec`/`pw-record` subprocess (or PortAudio). Buffer in memory to a
-  temp WAV in `$XDG_RUNTIME_DIR/voice-notes/`.
+  temp WAV in `$XDG_RUNTIME_DIR/sotto/`.
 - **VAD:** Silero VAD (bundled with faster-whisper) to trim leading/trailing
   silence and to reject empty clips ("silence → discard, no preview").
   This also kills Whisper's habit of hallucinating "Thank you." on silence.
@@ -136,7 +137,7 @@ One bullet per capture, appended to today's daily note. Rendered form:
 
 ```markdown
 - 14:32 — Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.
-  `voice-notes` · repo `acme/service` · branch `fix/backoff` · file `client.py` · app `Code`
+  `sotto` · repo `acme/service` · branch `fix/backoff` · file `client.py` · app `Code`
 ```
 
 - Time is local 24h; the date comes from the daily note's own heading.
@@ -175,7 +176,7 @@ sync and a preview that can't show you where it actually landed. The router
 takes a list of sinks; config makes that list length one.
 
 The router records the per-sink outcome in a small SQLite outbox
-(`~/.local/state/voice-notes/outbox.db`) and retries retryable failures with
+(`~/.local/state/sotto/outbox.db`) and retries retryable failures with
 backoff, so a sink that's down doesn't lose the note.
 
 **Factory shape (deliberately small):** one `Protocol` for the contract, one
@@ -274,27 +275,27 @@ URL. Optional later: tag captures `voice` so they're filterable.
 ## 8. Process and runtime layout
 
 - **Language:** Python 3.12 via `uv` (fastest path to faster-whisper; Qt overlay
-  available through PySide6). One package, `voice-notes`, exposing the daemon
+  available through PySide6). One package, `sotto`, exposing the daemon
   and a CLI.
-- **Daemon:** `voice-notes daemon` (systemd user service). Owns audio capture,
+- **Daemon:** `sotto daemon` (systemd user service). Owns audio capture,
   STT model, preview window, router, outbox. Listens on
-  `$XDG_RUNTIME_DIR/voice-notes.sock`.
-- **CLI:** `voice-notes toggle` (what the KDE hotkey calls), `status`,
+  `$XDG_RUNTIME_DIR/sotto.sock`.
+- **CLI:** `sotto toggle` (what the KDE hotkey calls), `status`,
   `last`, `retry`, `cancel`, `sinks`. Tiny; the hotkey command must return
   instantly (fire-and-forget IPC to the daemon).
 - **Hotkey:** KDE custom shortcut (System Settings → Shortcuts → Custom) bound
-  to `voice-notes toggle`. Avoids evdev/root and works across all apps on X11.
+  to `sotto toggle`. Avoids evdev/root and works across all apps on X11.
   Default suggestion: `Meta+Alt+N`.
 - **Preview overlay:** small frameless always-on-top Qt window, centered near
   the top of the active screen; no focus stealing until shown, then it takes
   keyboard focus for editing, and returns focus to the previous window on
   save/discard (remember the previously active X11 window id and re-activate
   it).
-- **Config:** `~/.config/voice-notes/config.toml` — audio source, STT model/
+- **Config:** `~/.config/sotto/config.toml` — audio source, STT model/
   device, context providers, preview timeout, hotkey note, per-sink blocks
   with secrets read from env/files, not inline.
-- **State:** `~/.local/state/voice-notes/` (outbox DB, last audio temp, logs),
-  `$XDG_RUNTIME_DIR/voice-notes/` (socket, in-flight wav).
+- **State:** `~/.local/state/sotto/` (outbox DB, last audio temp, logs),
+  `$XDG_RUNTIME_DIR/sotto/` (socket, in-flight wav).
 
 ## 9. Privacy and retention
 
