@@ -69,14 +69,26 @@ holding three amber **voice bars**. Recording swaps the bars for one lit **dot**
 ring). It is the same mark everywhere: the app icon, the tray icon, and the preview card's tally
 dot/amber palette.
 
-- Icon sources and renders: `packaging/icons/` (see below). `packaging/icons/generate.py`
-  draws all of them from one 24-unit geometry (SVG and PNG share it).
-- Tray icon in idle: freedesktop name `pushnote-symbolic`; while recording:
-  `pushnote-recording-symbolic`. When the icons are installed (`hicolor/scalable/apps/`), KDE
-  draws them in the panel's own colour.
-- Without the installed icons the host falls back to the pixmaps embedded in the binary
-  (`packaging/icons/tray/*.png`, 44 px + 22 px): the coloured tile with amber bars (idle) or
-  with the lit amber dot (recording) — readable on dark and light panels alike.
+The tray uses a dedicated tray-size variant, in `packaging/icons/tray/` (drawn from the same
+24-unit geometry as the app icon):
+
+- **Idle:** charcoal note tile inside a bright tungsten-amber frame, with amber bars (the middle
+  bar brightest). On a dark panel the amber frame and bars carry the page-tile silhouette; on a
+  light panel the charcoal tile does.
+- **Recording:** the whole tile lights amber (charcoal frame) with one charcoal dot. Same
+  silhouette, inverted fill — unmistakable beside idle at 22 px.
+
+How it reaches the panel:
+
+- **Themed SVGs:** `hicolor/scalable/apps/pushnote-tray.svg` and
+  `hicolor/scalable/apps/pushnote-tray-recording.svg` (installed under
+  `~/.local/share/icons/hicolor/scalable/apps/`). The tray sets its SNI `IconName` to
+  `pushnote-tray` / `pushnote-tray-recording`. Neither name is `-symbolic`, so Plasma keeps their
+  amber + charcoal colours instead of recolouring them to the panel text colour.
+- **Embedded pixmaps:** the same artwork is embedded in the binary
+  (`packaging/icons/tray/pushnote-tray-{idle,recording}-{22,44}.png`) and published as the SNI
+  `IconPixmap` list (44 px + 22 px). Hosts that prefer pixmaps, or don't have the theme icons
+  installed, draw the identical mark.
 - The worker swaps both (`Tray::set_icon_name` + `Tray::set_icon`) when the status changes;
   the pixmaps ride along so either path shows the recording variant.
 - Tooltip: `Pushnote — Idle`, `Pushnote — Recording…`, `Pushnote — Daemon not running`, with
@@ -198,7 +210,7 @@ role/label/checked state for the accessibility tree.
 ```sh
 # binary
 install -Dm755 target/release/pushnote-tray ~/.local/bin/pushnote-tray
-# icons (hicolor layout): app icon + the two symbolic tray glyphs + PNG renders
+# icons (hicolor layout): app icon + the full-colour tray icons + PNG renders
 cp -r packaging/icons/hicolor ~/.local/share/icons/
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor  # or kbuildsycoca5
 # desktop entry (launcher → Settings; starts the tray if needed, otherwise hands over)

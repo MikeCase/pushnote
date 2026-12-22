@@ -8,7 +8,7 @@ state of its own.
 The same crate builds **`pushnote-tray`** (`src/bin/pushnote-tray/`), the long-running tray app:
 status icon and menu, the Settings window for the whole config, and the recording pill. See
 [TRAY.md](TRAY.md). Both binaries share the palette and type in `src/theme.rs`; the pushnote
-mark (app icon, tray icon, symbolic variants) and the desktop entry live in `packaging/`.
+mark (app icon, tray icon, its themed SVGs) and the desktop entry live in `packaging/`.
 
 ```sh
 cargo build --release   # -> target/release/pushnote-overlay and target/release/pushnote-tray

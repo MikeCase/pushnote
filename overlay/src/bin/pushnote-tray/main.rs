@@ -386,8 +386,9 @@ impl Worker {
             {
                 tray.set_menu(model::tray_menu(status));
                 tray.set_tooltip(model::tray_tooltip(status));
-                // The recording mark: symbolic ring-and-dot where the theme has it, else the
-                // coloured pixmaps (the note tile with one lit amber dot).
+                // The tray mark: the themed full-colour icon (`pushnote-tray` /
+                // `pushnote-tray-recording`) and the embedded coloured pixmaps, so hosts that
+                // prefer either path show the same amber + charcoal tile.
                 tray.set_icon_name(icon_name.to_owned());
                 if let Err(err) = tray.set_icon(model::tray_icon(status.recording())) {
                     eprintln!("pushnote-tray: couldn't update the tray icon: {err}");

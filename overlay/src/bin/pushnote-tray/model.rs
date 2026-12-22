@@ -486,11 +486,12 @@ pub fn tray_tooltip(status: &DaemonStatus) -> String {
 
 // ---------------------------------------------------------------- brand icons
 
-/// Freedesktop icon names for the pushnote mark: when the icons from `packaging/icons` are
-/// installed, KDE draws these symbolic glyphs in the panel's own colour. Without them the host
-/// falls back to the pixmaps embedded below.
-pub const ICON_IDLE: &str = "pushnote-symbolic";
-pub const ICON_RECORDING: &str = "pushnote-recording-symbolic";
+/// Freedesktop icon names for the pushnote tray mark. Non-symbolic names: Plasma keeps their
+/// amber + charcoal colours instead of recolouring them to the panel text colour. The same
+/// artwork rides in the pixmaps below, so hosts that prefer pixmaps (or don't have the theme
+/// icons installed) draw the identical mark.
+pub const ICON_IDLE: &str = "pushnote-tray";
+pub const ICON_RECORDING: &str = "pushnote-tray-recording";
 
 const TRAY_IDLE_22: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -515,8 +516,9 @@ pub const APP_ICON_PNG: &[u8] = include_bytes!(concat!(
     "/packaging/icons/hicolor/png/256x256/apps/pushnote.png"
 ));
 
-/// The tray mark: the note tile with amber voice bars, or with one lit dot while recording.
-/// Both sizes ride in the icon's pixmap list so the panel picks the one that matches its scale.
+/// The tray mark: a charcoal note tile framed in amber with voice bars, or the lit amber tile
+/// with one charcoal dot while recording. Both sizes ride in the icon's pixmap list so the
+/// panel picks the one that matches its scale.
 pub fn tray_icon(recording: bool) -> TrayIcon {
     let (small, large) = if recording {
         (TRAY_RECORDING_22, TRAY_RECORDING_44)
@@ -710,6 +712,10 @@ mod tests {
                 "22 and 44 px bitmaps ride in the icon"
             );
         }
+        // Non-symbolic names: Plasma keeps the tray mark coloured instead of recolouring it.
+        assert_eq!(ICON_IDLE, "pushnote-tray");
+        assert_eq!(ICON_RECORDING, "pushnote-tray-recording");
+        assert!(!ICON_IDLE.ends_with("-symbolic") && !ICON_RECORDING.ends_with("-symbolic"));
         // PNG header: 8-byte signature, then the IHDR chunk with width and height (big endian).
         assert_eq!(&APP_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
         let width = u32::from_be_bytes([

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+  <title>Pushnote tray</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#36302a"/>
+      <stop offset="1" stop-color="#181410"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="0.42" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <path d="M 7.9 1.7 H 16.1 A 6.2 6.2 0 0 1 22.3 7.9 V 19.1 A 3.2 3.2 0 0 1 19.1 22.3 H 7.9 A 6.2 6.2 0 0 1 1.7 16.1 V 7.9 A 6.2 6.2 0 0 1 7.9 1.7 Z"/>
+    </clipPath>
+  </defs>
+  <path d="M 7.9 0.2 H 16.1 A 7.7 7.7 0 0 1 23.8 7.9 V 19.1 A 4.7 4.7 0 0 1 19.1 23.8 H 7.9 A 7.7 7.7 0 0 1 0.2 16.1 V 7.9 A 7.7 7.7 0 0 1 7.9 0.2 Z" fill="#ffbf40"/>
+  <path d="M 7.9 1.7 H 16.1 A 6.2 6.2 0 0 1 22.3 7.9 V 19.1 A 3.2 3.2 0 0 1 19.1 22.3 H 7.9 A 6.2 6.2 0 0 1 1.7 16.1 V 7.9 A 6.2 6.2 0 0 1 7.9 1.7 Z" fill="url(#tile)"/>
+  <g clip-path="url(#clip)">
+    <rect x="1.7" y="1.7" width="20.6" height="20.6" fill="url(#sheen)"/>
+  </g>
+  <rect x="6.35" y="9.30" width="2.70" height="5.40" rx="1.35" fill="#ffbf40"/>
+  <rect x="10.65" y="5.90" width="2.70" height="12.20" rx="1.35" fill="#ffd25d"/>
+  <rect x="14.95" y="7.90" width="2.70" height="8.20" rx="1.35" fill="#ffbf40"/>
+</svg>
