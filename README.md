@@ -39,10 +39,12 @@ and offers **Retry queued notes**.
 - Python 3.12 + [uv](https://docs.astral.sh/uv/)
 - Rust 1.99.1 (only if you build the overlay/tray binaries; `overlay/rust-toolchain.toml` pins it)
 - `xprop`, `git`; optionally `kdialog` (fallback preview) and `gdbus` (toasts)
-- At least one notes backend:
+- At least one notes backend (pick in Settings → Notes apps):
+  - **Markdown / Obsidian folder** — nothing extra
   - **Notecraft** — the `notecraft-cli` binary
   - **Anchor** — a running Anchor instance and an API token (default URL `http://localhost:3240`)
-  - **Markdown folder** — nothing extra
+  - **Command / Webhook** — anything with a CLI or an HTTP endpoint
+  - **Plugins** — drop a Python file in `~/.config/pushnote/plugins/`
 
 ## Install
 
@@ -80,10 +82,14 @@ Check the install with `pushnote doctor` and `pushnote status`.
 
 ### Notes apps setup
 
-Open the tray icon → **Settings → Notes apps**. Pick the default app, switch on
-the apps you want to use, and fill in their fields (each app is described
-below). Enabled apps appear in the overlay destination picker, so if you turn on
-both Notecraft and Anchor you can still send any single note to either one.
+Open the tray icon → **Settings → Notes apps**. Each configured notes app is a
+card: name, type, enabled switch, **Default**, **Remove**. **Add notes app**
+opens a chooser of available types (Markdown/Obsidian folder, Notecraft, Anchor,
+Command, Webhook, plus any plugins you've installed) and adds a new instance
+pre-filled with that type's default fields. You can have several instances of
+the same type (e.g. two vaults). Enabled instances appear in the overlay
+destination picker (default first), so if you enable both Notecraft and Anchor
+you can still send any single note to either one; the default gets Enter.
 
 For Anchor, create a token in Anchor under **Settings → API token** and save it
 to a file only you can read:
@@ -120,6 +126,14 @@ Each sink writes one bullet per capture, rendered like:
   `pushnote` · repo `pushnote` · branch `main` · file `client.py` · app `Code`
 ```
 
+### Markdown / Obsidian folder
+
+Appends to `<folder>/YYYY-MM-DD.md`, creating the file and a `# YYYY-MM-DD`
+heading on demand. Point `dir` at a plain folder (`~/notes/daily`) or at an
+Obsidian daily-notes folder inside a vault — Obsidian picks the file up like
+any other Markdown note. Each bullet gets an invisible `<!-- pushnote:id:... -->`
+marker so retries don't duplicate it.
+
 ### Notecraft
 
 Uses `notecraft-cli` directly on the notebooks folder (the app doesn't need to
@@ -137,11 +151,62 @@ conflict). A rejected token (HTTP 401) fails immediately and is never retried �
 repeated 401s can trip Anchor's fail2ban. Configure `base_url`, `token_file`,
 `tag`, `timeout_s`.
 
-### Markdown folder
+### Command
 
-Appends to `~/notes/daily/YYYY-MM-DD.md` (configurable directory), creating the
-file and a `# YYYY-MM-DD` heading on demand. Each bullet gets an invisible
-`<!-- pushnote:id:... -->` marker so retries don't duplicate it.
+Runs your own executable with the note JSON on stdin (arguments parsed with
+shell-style quoting, no shell; `~` expanded in the program path). Exit 0 means
+saved; non-zero or a timeout is retried by the outbox, a missing program is
+non-retryable. Payload:
+
+```json
+{
+  "id": "uuid",
+  "created_at": "2026-12-22T14:59:51-06:00",
+  "text": "the transcript",
+  "context": {"app": "Code", "title": "...", "repo": "pushnote", "branch": "main", "file": "client.py", "cwd": "/home/you/code/pushnote", "timestamp": "...", "hostname": "..."},
+  "bullet": "- 14:59 — the transcript\n  `pushnote` · ...",
+  "source": "pushnote"
+}
+```
+
+This is the escape hatch for anything with a script — e.g. a `gkeepapi`
+Google Keep script or `gcalcli`-style CLI.
+
+### Webhook
+
+POSTs the same JSON payload to a URL with optional custom headers (a JSON
+object string, e.g. `{"Authorization":"Bearer ..."}`). 2xx = saved; 401/403 and
+other 4xx are non-retryable (except 408/429); 5xx and network errors retry.
+Handy for Google Apps Script web apps, n8n, or your own bridge. Header values
+never appear in logs.
+
+### Plugins
+
+Drop a Python file in `~/.config/pushnote/plugins/` (or set
+`PUSHNOTE_PLUGINS_DIR`). It registers a new sink type with a field schema, and
+the Settings window renders its fields and offers it in **Add notes app**
+automatically:
+
+```python
+from pushnote.sinks import register, Receipt, SinkError
+
+@register("myapp", label="My App", description="Where the note goes",
+          fields=[{"key": "endpoint", "label": "Endpoint", "type": "text",
+                   "default": "", "required": True}])
+class MyAppSink:
+    name = "myapp"
+    def __init__(self, endpoint=""):
+        self.endpoint = endpoint
+    def add_note(self, note):
+        # note.id / note.created_at / note.text / note.context
+        # -> Receipt(id=..., path=..., url=...) or raise SinkError("...", retryable=True)
+        return Receipt(id=note.id)
+```
+
+Field types are `text`, `number`, `bool`, and `choice`
+(`options: [{"value": "...", "label": "..."}]`). A broken plugin is logged and
+ignored; `pushnote doctor` lists loaded plugin types. See
+`examples/plugins/example_sink.py`.
 
 ## Outbox and retries
 
@@ -161,8 +226,7 @@ Settings writes `~/.config/pushnote/config.toml` (full schema, mode 600) and the
 daemon applies changes live for the next note. Defaults:
 
 ```toml
-sink = "notecraft"                      # default notes app (must be in enabled_sinks)
-enabled_sinks = ["anchor", "markdown", "notecraft"]   # shown in the destination picker
+sink = "notecraft"                      # default instance id (must be enabled)
 
 [audio]
 source = ""                             # PipeWire source name; empty = system default
@@ -187,21 +251,49 @@ overlay_bin = ""                        # explicit path to pushnote-overlay
 poll_seconds = 2.0
 backoff_s = [5, 15, 60, 300, 900, 3600]
 
-[sinks.markdown]
-dir = "~/notes/daily"
-
-[sinks.notecraft]
+[sinks.notecraft]                       # instance id; add as many as you like
+type = "notecraft"
+label = "Notecraft"
+enabled = true
 notebook = "Pushnote"
 section = "Daily"
 notebooks = ""                          # empty = notecraft's default notebooks folder
 page_format = "cmgfm"                   # cmgfm | html | "" (notebook default)
 
 [sinks.anchor]
+type = "anchor"
+label = "Anchor"
+enabled = true
 base_url = "http://localhost:3240"
 token_file = "~/.config/pushnote/anchor.token"
 tag = "voice"
 timeout_s = 10
+
+[sinks.markdown]
+type = "markdown"
+label = "Markdown folder"
+enabled = true
+dir = "~/notes/daily"
+
+# Example extra instances (uncomment after filling in):
+# [sinks.obsidian]
+# type = "markdown"
+# label = "Obsidian"
+# enabled = true
+# dir = "~/Vault/Daily"
+#
+# [sinks.my-keep]
+# type = "command"
+# label = "Google Keep"
+# enabled = true
+# command = "~/bin/add-to-keep"
+# timeout_s = 15
 ```
+
+Old-format configs (blocks without `type`) are migrated on load; the Settings
+window rewrites the file in this schema on Save. Each instance has `type`,
+`label`, `enabled` plus its type's fields (`meta.sink_types` from
+`pushnote config get` lists every type and field schema).
 
 The temp recording lives in `$XDG_RUNTIME_DIR/pushnote/`, state (outbox,
 `last.json`, logs) in `~/.local/state/pushnote/`, and the daemon socket at
@@ -243,7 +335,7 @@ transcription vocabulary.
 ## Development
 
 ```sh
-.venv/bin/pytest -q                                  # 220 tests
+.venv/bin/pytest -q                                  # 269 tests
 cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
 ```
 
