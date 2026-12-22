@@ -1,0 +1,370 @@
+# Voice Notes — design doc
+
+A push-to-talk scratchpad for the desktop. Hit a hotkey, say the thing, confirm
+the transcript, and it lands as a dated bullet in whatever note app(s) you use —
+tagged with the repo, branch, file, and window you were looking at when you
+pressed the key.
+
+Working title: `voice-notes`. Nothing here is committed yet; this is the
+"is this a good idea and what shape should it take" pass.
+
+## 1. What it is, what it isn't
+
+**It is:** one small local daemon + a global hotkey + a ~2-second preview
+overlay. Everything runs on this machine; the only network hop is to the
+self-hosted Anchor on the Anchor host (LAN).
+
+**It isn't:** a meeting transcriber, a screen recorder, an always-listening
+assistant, or a cloud service. No audio leaves the box. No OCR of the screen in
+v1.
+
+Decisions already made (from the intake):
+
+- **Capture:** hotkey toggle (press to start, press to stop), then a quick
+  preview to confirm or fix before filing. Not fire-and-forget.
+- **Shape:** daily note bullets — one bullet per capture, with context metadata.
+- **Destinations:** pluggable sinks. Notecraft and Anchor first; more later.
+  Obsidian/Joplin are installed on this machine but not in use, so they're not
+  targets (the generic markdown sink happens to be Obsidian-compatible anyway).
+
+## 2. Environment it runs in (verified on the dev desktop)
+
+| Thing | State |
+|---|---|
+| Session | KDE Plasma 5.27, X11 (not Wayland) |
+| Audio | PipeWire; USB headset microphone mono source present (`alsa_input.usb-Example_Mic-00.mono-fallback`) |
+| GPU | RTX 4060 8 GB — local STT is comfortably real-time |
+| Runtimes | Python 3.12, `uv`, Node, cargo, docker |
+| X11 tools | `xprop`, `xwininfo` present; no `xdotool`/`wmctrl` |
+| Audio tools | `pw-record`, `parec`, `pw-dump`, `ffmpeg` present |
+| Notecraft | `/usr/bin/notecraft` + `/usr/bin/notecraft-cli`, notebooks in `~/Documents/NoteCraft`, only the welcome notebook so far |
+| Anchor | container `anchor` on anchor.example.lan, `ghcr.io/zhfahim/anchor:0.18.1`, port 3240, data on `a local data directory` |
+| Hotkey | `kglobalaccel5` running; KDE custom shortcut can call any command |
+
+## 3. The flow
+
+1. Press the hotkey. Daemon starts capturing from the headset mic and shows a
+   small recording indicator (overlay chip near the top-center or a tray icon
+   change — pick in build; the indicator must be visible without stealing
+   focus). Optional soft blip on start/stop.
+2. Speak. Press the hotkey again to stop. (A silence timeout can auto-stop
+   after ~2s of no speech, and a hard cap at 5 minutes.)
+3. Transcription runs on the 4060 with a prompt biased by the context snapshot
+   taken at press time. Target: under ~2s for a 20-second note, model kept warm
+   in the daemon.
+4. Preview overlay appears: editable transcript (text pre-selected), context
+   chips (`repo · branch · file · app`), destination picker (single-choice,
+   default from config — e.g. Notecraft; press to switch to Anchor for this
+   note), and three actions: **Enter** save, **Esc** discard, **Ctrl+R**
+   re-record. A 30-second idle timeout auto-saves the text as-is so a
+   forgotten preview doesn't block the daemon.
+5. On save, the formatter renders the bullet and the router writes it to the
+   active sink (the configured default, or the one picked in the preview). A
+   short toast names where it went. If the sink fails, the note goes to a local
+   outbox and retries with backoff; nothing is lost.
+
+State machine: `idle → recording → transcribing → reviewing → saving → idle`,
+with `cancel` from any state. Only one capture at a time; pressing the hotkey
+while recording stops it, while transcribing/reviewing cancels the in-flight
+note (with a confirm-free "discard" since nothing has been written yet).
+
+## 4. Context capture
+
+Snapshot is taken **when the hotkey is pressed**, not when the note is saved —
+that's what you were actually looking at.
+
+What we collect, cheapest first:
+
+- **Timestamp** (local, America/Chicago), hostname.
+- **Active window**: title and WM_CLASS via `xprop -root _NET_ACTIVE_WINDOW`
+  then `xprop -id <id> WM_NAME _NET_WM_NAME WM_CLASS _NET_WM_PID`. On X11 this
+  is reliable. This alone gives app + usually the open file.
+- **Terminal**: if WM_CLASS is a terminal (konsole, alacritty, kitty, wezterm,
+  xterm, ghostty…), resolve the foreground process under the terminal's PID and
+  read `/proc/<pid>/cwd`. From the cwd: git top-level, current branch, remote
+  slug. This covers "I'm in a shell in the repo" and most TUI editors.
+- **Editor**: for GUI editors, parse the filename from the window title and
+  take the repo from the process cwd. Line numbers need per-editor hooks; skip
+  in v1.
+- **OpenCode / OpenChamber**: window title + process cwd usually identify the
+  project directory; session id is not reliably exposed. v1 treats it like any
+  other app (title + cwd → repo). If OpenChamber later exposes the active
+  session path, it slots in as another provider.
+- **Browser**: window title only in v1.
+
+The snapshot is shown in the preview as chips so you can see what got attached
+before it's written. If a provider errors, it just contributes nothing — a note
+is never blocked on context.
+
+**Vocabulary for STT biasing** comes from the same snapshot: repo name, branch,
+current filename, plus an optional per-repo `.voice-notes.toml` with a
+`terms = ["cobra-fang", "kwriteconfig5", ...]` list. That's the main fix for
+Whisper mangling identifiers. Later: harvest identifiers from the open file
+with a cheap regex.
+
+## 5. Speech-to-text
+
+- **Engine:** `faster-whisper` (CTranslate2) on CUDA, `float16`, model
+  `large-v3-turbo` (fallback `distil-large-v3` or CPU `small` if CUDA misbehaves).
+  The model stays loaded in the daemon — cold load is the only slow part.
+- **Audio path:** capture 16 kHz mono s16le from the configured PipeWire source
+  via `parec`/`pw-record` subprocess (or PortAudio). Buffer in memory to a
+  temp WAV in `$XDG_RUNTIME_DIR/voice-notes/`.
+- **VAD:** Silero VAD (bundled with faster-whisper) to trim leading/trailing
+  silence and to reject empty clips ("silence → discard, no preview").
+  This also kills Whisper's habit of hallucinating "Thank you." on silence.
+- **Prompt bias:** `initial_prompt` assembled from the context snapshot and
+  glossary, kept short (≤ ~200 tokens): repo, branch, file, a handful of terms.
+- **Language:** English, fixed for now.
+- **Alternatives considered:** whisper.cpp (bundled in Notecraft, good but
+  another build to maintain; faster-whisper is pip-installable and fast on the
+  4060), cloud STT (rejected — audio should stay local), Parakeet/NeMo (no
+  reason to add a second runtime for a v1).
+- **Notecraft already ships local dictation.** `notecraft-cli` has
+  `voice.start/stop/draft.set/commit` and `page.transcript` — reviewed local
+  dictation into a page, using a bundled `whisper-cli`. That's useful for
+  in-app capture but it's tied to a running NoteCraft window with an insertion
+  ticket, and it doesn't do global hotkeys, cross-app context, or filing into a
+  daily note. So the daemon owns capture + STT; Notecraft is a sink, not the
+  engine. (If we'd rather avoid a second Whisper install, the daemon could
+  shell out to Notecraft's `whisper-cli` binary — note as an option, not a
+  dependency.)
+
+## 6. Note shape
+
+One bullet per capture, appended to today's daily note. Rendered form:
+
+```markdown
+- 14:32 — Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.
+  `voice-notes` · repo `acme/service` · branch `fix/backoff` · file `client.py` · app `Code`
+```
+
+- Time is local 24h; the date comes from the daily note's own heading.
+- Metadata is a compact suffix line in backticks so it's unobtrusive in reading
+  view and greppable (`repo \`x\``).
+- The transcript is stored verbatim after the user's edits. Optional "tidy"
+  (LLM cleanup) is a later action in the preview, not automatic.
+- A note with no context renders just the time and text.
+
+**Daily note mapping per sink:**
+- *Notecraft*: a `Daily` section with one page per day (title `2026-12-22`),
+  created on first note of the day; bullets appended to the page body.
+- *Anchor*: Anchor is a Keep-style card app, not a folder of pages — so the
+  daily note is one note titled `Voice notes — 2026-12-22`, created on the first
+  capture of the day, with each bullet appended to its content (Quill Delta).
+  See §7.2.
+- *Markdown folder* (fallback/default until integrations are trusted):
+  `~/notes/daily/2026-12-22.md`, create-on-demand, append atomically.
+
+## 7. Sinks
+
+Each sink implements one thing:
+
+```
+add_note(note) -> Receipt { url?, path?, id }   |   SinkError(retryable?)
+```
+
+where `note = { id (uuid), created_at, text, context{app, title, repo, branch, file, cwd}, audio_path?, format }`.
+The uuid is the idempotency key: a retry must never duplicate a bullet.
+
+**One sink at a time, switchable.** The default destination is a single
+config setting (`sink = "notecraft"`), overridable per note in the preview.
+Simultaneous fan-out (writing the same note to two apps) is supported by the
+router shape but off by default — duplicated notes mean two copies to keep in
+sync and a preview that can't show you where it actually landed. The router
+takes a list of sinks; config makes that list length one.
+
+The router records the per-sink outcome in a small SQLite outbox
+(`~/.local/state/voice-notes/outbox.db`) and retries retryable failures with
+backoff, so a sink that's down doesn't lose the note.
+
+**Factory shape (deliberately small):** one `Protocol` for the contract, one
+adapter class per sink, and a single registry/factory that turns config into
+the active instance.
+
+```python
+class NoteSink(Protocol):
+    name: str
+    def add_note(self, note: Note) -> Receipt: ...
+
+_SINKS: dict[str, type] = {}          # "notecraft" -> NoteCraftSink, ...
+
+def register(name: str):
+    def deco(cls): _SINKS[name] = cls; return cls
+    return deco
+
+def create_sink(cfg) -> NoteSink:
+    # cfg.sink = "notecraft"; per-sink block is [sinks.notecraft]
+    return _SINKS[cfg.sink](cfg.sinks[cfg.sink])
+```
+
+- The router and preview only ever see `NoteSink`; adding a note app is a new
+  class + `@register("name")` + a config block — no router edits. Switching
+  apps is a one-line config change.
+- A plain registry dict, not a GoF AbstractFactory hierarchy, and no dynamic
+  plugin loading (entry points / imports) until a third-party sink actually
+  needs it. At a handful of adapters that would be ceremony.
+- Tests use a `FakeSink` registered the same way; the outbox and retry logic get
+  exercised without touching Notecraft or Anchor.
+- Per-sink config stays in its own block (`[sinks.anchor]`, `[sinks.notecraft]`)
+  and is passed to the constructor, so adapters don't read global config.
+- If fan-out is ever wanted: `create_sink` becomes `create_sinks(cfg) -> list`
+  and the router loops. No adapter changes.
+
+### 7.1 Notecraft
+
+Notecraft is "notes as plain files in plain folders": notebooks are folders of
+sections and pages (`.cmgfm`/HTML with `_node.toml`), plus a CLI and an MCP
+server. There are three possible integration paths:
+
+1. **Control API (preferred).** Launch NoteCraft with `--control <port>`;
+   `notecraft-cli` then drives the running app: `tree.read`, `search.query`,
+   `node.create` (make today's page if missing), `page.load` + `page.save`
+   (append the bullet to the body). Needs `NOTECRAFT_CONTROL_KEY` and the
+   control port in config. `notecraft-cli mcp --connect <port>` exposes the
+   same capabilities as an MCP server if we'd rather the daemon speak MCP.
+2. **Write the notebook files directly.** Avoid — the format is structured
+   (node ids, front matter, body format); hand-editing risks corrupting a
+   notebook and duplicates what the control API already does.
+3. **In-app dictation (`voice.*`)** — Notecraft's own capture flow. Out of
+   scope for the daemon; it's the reason we don't need to build a Notecraft
+   plugin.
+
+Open question for build: does `notecraft` run with `--control` by default when
+launched from the desktop entry, or does the autostart need a wrapper? Verify
+before committing to path 1; if control mode is awkward, the markdown-folder
+sink stays the default and Notecraft becomes opt-in.
+
+### 7.2 Anchor (the Anchor host)
+
+Anchor is a self-hosted Keep-style notes app (NestJS + Prisma + Postgres,
+Next.js frontend) at `anchor.example.lan:3240`, running the latest stable release,
+`0.18.1`. It has a real REST API — undocumented, but every route accepts a
+per-user API token as `Authorization: Bearer <token>`. The token is 64 hex
+chars, managed in Settings → API token, and has no scopes (full account), so
+treat it as a secret and store it outside the config file.
+
+**Write path (v0.18.1):**
+
+- Notes are stored as a stringified Quill Delta (`content`), not markdown.
+  A plain note is `{"ops":[{"insert":"text\n"}]}`.
+- `POST /api/notes` with a **client-generated UUID as `id`** is idempotent — a
+  retried create returns the existing note instead of duplicating. That's our
+  outbox idempotency key for free.
+- Appending to the day's note is read-modify-write: `GET /api/notes/:id`,
+  parse `content`, append `{insert: "\n- 14:32 — ...\n"}`, then
+  `PATCH /api/notes/:id` with `{content, baseVersion: note.version}`. On `409`
+  the response carries `serverNote`; re-merge and retry. There is no append
+  primitive, so the daily note is always rewritten whole.
+- The note's web URL goes in the receipt so the toast can link to it.
+- No MCP server in 0.18.1 (it's on `main`, unreleased, and accepts markdown —
+  worth revisiting once a release ships). No webhooks, no filesystem folder.
+  Don't write Postgres directly: it would bypass version bumps, note history,
+  and the sync changelog.
+- Gotcha: don't retry on `401`. A known bug makes repeated 401s from Anchor's
+  auth/sync endpoints trigger fail2ban IP bans. A bad token should surface as
+  "Anchor: token rejected" and stop, not loop.
+- Anchor is the one sink that leaves the machine — LAN only, to the Anchor host.
+
+Adapter plan: one `anchor` sink behind the same `add_note` interface. It finds
+or creates today's `Voice notes — YYYY-MM-DD` note (remember the note id in
+state to avoid a search each time), appends the bullet, and returns the note
+URL. Optional later: tag captures `voice` so they're filterable.
+
+## 8. Process and runtime layout
+
+- **Language:** Python 3.12 via `uv` (fastest path to faster-whisper; Qt overlay
+  available through PySide6). One package, `voice-notes`, exposing the daemon
+  and a CLI.
+- **Daemon:** `voice-notes daemon` (systemd user service). Owns audio capture,
+  STT model, preview window, router, outbox. Listens on
+  `$XDG_RUNTIME_DIR/voice-notes.sock`.
+- **CLI:** `voice-notes toggle` (what the KDE hotkey calls), `status`,
+  `last`, `retry`, `cancel`, `sinks`. Tiny; the hotkey command must return
+  instantly (fire-and-forget IPC to the daemon).
+- **Hotkey:** KDE custom shortcut (System Settings → Shortcuts → Custom) bound
+  to `voice-notes toggle`. Avoids evdev/root and works across all apps on X11.
+  Default suggestion: `Meta+Alt+N`.
+- **Preview overlay:** small frameless always-on-top Qt window, centered near
+  the top of the active screen; no focus stealing until shown, then it takes
+  keyboard focus for editing, and returns focus to the previous window on
+  save/discard (remember the previously active X11 window id and re-activate
+  it).
+- **Config:** `~/.config/voice-notes/config.toml` — audio source, STT model/
+  device, context providers, preview timeout, hotkey note, per-sink blocks
+  with secrets read from env/files, not inline.
+- **State:** `~/.local/state/voice-notes/` (outbox DB, last audio temp, logs),
+  `$XDG_RUNTIME_DIR/voice-notes/` (socket, in-flight wav).
+
+## 9. Privacy and retention
+
+- Audio is local, in memory/tmp, deleted after a successful save unless
+  `keep_audio = true` (default off). Transcripts never leave the machine
+  except to the Anchor sink on the LAN.
+- No screen capture/OCR in v1.
+- Context snapshot is shown in the preview before saving — nothing is attached
+  invisibly.
+- Logs record lengths and statuses, not transcript text.
+
+## 10. Failure modes worth designing for
+
+| Case | Handling |
+|---|---|
+| Silent clip / mic muted | VAD finds no speech → toast "nothing captured", discard, no preview |
+| STT error / CUDA unavailable | Fall back to CPU model; keep wav; Retry in preview |
+| Whisper mangles an identifier | Prompt bias + editable preview + per-repo glossary |
+| Focus changed between press and preview | Context is snapshotted at press; preview shows what was attached |
+| Sink down / Notecraft not in control mode | Outbox + backoff; toast says "queued"; optional fallback sink if configured |
+| Daemon crash mid-recording | In-flight wav survives in runtime dir; offer recovery on next start (v2) |
+| Hotkey pressed twice fast | Toggle debounce (ignore <300 ms) |
+| Long note (meeting-length) | 5-minute cap; longer is out of scope |
+| Preview forgotten | 30 s idle auto-save of the text as-is |
+
+## 11. Build plan
+
+- **M0 — spike (½ day):** capture 10 s from the headset with `parec`, transcribe
+  with faster-whisper on CUDA, print text. Confirms the only real unknown:
+  latency and accuracy on this mic.
+- **M1 — usable (1–2 days):** daemon + unix socket + KDE hotkey + recording
+  indicator + preview overlay + markdown-folder sink + context snapshot
+  (window title, terminal cwd, git repo/branch). Daily bullets work end-to-end.
+- **M2 — Notecraft sink:** find-or-create today's page in a `Daily` section
+  via control API; verify control-mode launch.
+- **M3 — Anchor sink + routing switch:** Anchor adapter, outbox/retry, config
+  switch between Notecraft and Anchor, toast links.
+- **M4 — polish:** prompt-bias glossary, silence auto-stop, start/stop sounds,
+  tray indicator, systemd unit, `last`/`retry` CLI.
+
+## 12. Patterns and where they sit
+
+Not a pattern catalogue — these are the ones doing actual work in this design.
+
+| Pattern | Where | Why it's there |
+|---|---|---|
+| State machine | Daemon lifecycle (`idle → recording → transcribing → reviewing → saving`) | One place decides what a hotkey press, silence timeout, save, or cancel means in every state. Prevents "hotkey while transcribing" bugs. |
+| Observer / event bus | State machine emits events; recording indicator, preview overlay, tray, and toasts subscribe | UI listens to state; it never calls into audio or STT directly. |
+| Strategy | Context providers (`window`, `terminal`, `git`, `editor`) and STT engines (CUDA / CPU fallback) | Each is a small interface picked by config or runtime; context providers can be added/removed without touching the snapshot builder. |
+| Pipeline (chain) | Context snapshot: providers run in order, each enriches the snapshot and may contribute nothing; formatter renders `Note → bullet` before the sink | Failures degrade gracefully; a note is never blocked on one provider. |
+| Adapter + registry/factory | `NoteSink` implementations (§7) | Wraps Notecraft's control API and Anchor's REST/Delta behind one contract; config picks the active one. |
+| Facade | Daemon's unix socket + CLI (`toggle`, `status`, `retry`, `last`) | The hotkey command is fire-and-forget; the CLI hides the state machine, audio, STT, and overlay behind a few verbs. |
+| Command | CLI verbs and preview actions (save, discard, re-record) become commands on the daemon | Hotkey, overlay buttons, and CLI are the same operations; one code path per action. |
+| Transactional outbox + idempotent delivery | SQLite outbox, note UUID as idempotency key, retry with backoff | A sink outage or daemon restart can't lose or duplicate a note. Non-retryable errors (Anchor 401) fail fast instead of looping. |
+| Producer/consumer, bounded | Audio capture thread → single transcription worker → preview | One capture at a time; a second hotkey press stops the first rather than starting a second worker. |
+| Constructor injection | Config blocks passed to sink/provider/engine constructors | No globals; tests register a `FakeSink` and exercise the outbox without real apps. |
+
+Deliberately not used: event sourcing, a DI container, plugin discovery,
+pub-sub libraries, GoF `AbstractFactory`/`Observer` class hierarchies. At this
+size they'd be structure without a problem to solve.
+
+## 13. Open questions
+
+1. **Default sink.** Notecraft or Anchor? (The preview can override per note;
+   the default just decides where Enter sends it.)
+2. **Notecraft layout.** A `Daily` section with one page per day is my
+   assumption; the alternative is appending to a single `Inbox` page.
+3. **Anchor shape.** One rolling `Voice notes — YYYY-MM-DD` note per day
+   (matches the daily-bullets choice) vs. one note per capture. And should
+   voice notes carry a `voice` tag so they're filterable?
+4. **Audio retention.** Keep the recording alongside the note (useful for
+   re-listening, costs disk), or delete after transcription?
+5. **Hotkey.** `Meta+Alt+N` OK?
