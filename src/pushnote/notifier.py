@@ -93,7 +93,7 @@ class Notifier:
 
         try:
             proc = subprocess.Popen(
-                [self.kdialog, "--title", title, "--inputbox", text, prompt],
+                [self.kdialog, "--title", title, "--inputbox", prompt, text],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -135,5 +135,7 @@ class Notifier:
             edited = out.strip()
             if edited:
                 return edited, True
+            log.info("preview returned empty text (rc=0); discarding")
             return text, False
+        log.info("preview discarded (rc=%s)", proc.returncode)
         return text, False

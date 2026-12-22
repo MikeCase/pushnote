@@ -522,6 +522,7 @@ class Daemon:
             if not should_save:
                 self._delete(rec.path)
                 self._finish_idle(attempt)
+                self.log.info("discarded in preview")
                 self.notifier.popup("pushnote: discarded", seconds=3)
                 return
 
