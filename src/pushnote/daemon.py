@@ -35,7 +35,7 @@ from .notifier import Notifier, destination_label, preview_title
 from .outbox import Outbox, deserialize_note
 from .probe import list_audio_sources
 from .router import Router
-from .sinks import SinkError, available_sinks
+from .sinks import SinkError, available_sinks, load_plugins, sink_types
 from .state import InvalidTransition, State, StateMachine, ToggleAction
 from .stt import SttEngine, build_initial_prompt
 
@@ -62,6 +62,10 @@ class Daemon:
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
+        try:
+            load_plugins()
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("sink plugin loading failed: %s", exc)
         self._stt_factory = stt_factory
         self._notifier_factory = notifier_factory
         self._config_lock = threading.Lock()
@@ -116,27 +120,47 @@ class Daemon:
     def _last_path(self) -> Path:
         return self.state_dir / "last.json"
 
+    def _enabled_instances(self) -> list[tuple[str, dict]]:
+        return [
+            (str(iid), block)
+            for iid, block in self.cfg.sinks.items()
+            if isinstance(block, dict) and block.get("enabled", True)
+        ]
+
+    def _instance_label(self, iid: str, block: dict) -> str:
+        label = block.get("label")
+        if isinstance(label, str) and label.strip():
+            return label
+        return destination_label(str(block.get("type") or iid))
+
     def _available_destinations(self) -> list[tuple[str, str]]:
-        """Picker options: enabled sinks only, configured sink first."""
-        available = set(available_sinks()) | set(self.router.known_names())
-        enabled: list[str] = []
-        for name in self.cfg.enabled_sinks:
-            if name in available and name not in enabled:
-                enabled.append(name)
-        configured = self.cfg.sink
-        if configured and configured in available and configured not in enabled:
-            enabled.insert(0, configured)
-        if configured and configured in enabled:
-            enabled = [configured] + [name for name in enabled if name != configured]
-        return [(name, destination_label(name)) for name in enabled]
+        """Picker options: enabled instances, default first then config order."""
+        enabled = self._enabled_instances()
+        ordered: list[tuple[str, dict]] = []
+        if any(iid == self.cfg.sink for iid, _ in enabled):
+            ordered.append((self.cfg.sink, self.cfg.sinks[self.cfg.sink]))
+        ordered.extend((iid, block) for iid, block in enabled if iid != self.cfg.sink)
+        return [(iid, self._instance_label(iid, block)) for iid, block in ordered]
 
     def _all_sink_options(self) -> list[dict[str, str]]:
-        available = set(available_sinks()) | set(self.router.known_names())
-        ordered: list[str] = []
-        if self.cfg.sink and self.cfg.sink in available:
-            ordered.append(self.cfg.sink)
-        ordered.extend(sorted(name for name in available if name != self.cfg.sink))
-        return [{"id": name, "label": destination_label(name)} for name in ordered]
+        return [
+            {"id": str(iid), "label": self._instance_label(str(iid), block)}
+            for iid, block in self.cfg.sinks.items()
+            if isinstance(block, dict)
+        ]
+
+    def _sink_instances_payload(self) -> list[dict]:
+        return [
+            {
+                "id": str(iid),
+                "type": str(block.get("type") or iid),
+                "label": self._instance_label(str(iid), block),
+                "enabled": bool(block.get("enabled", True)),
+                "default": str(iid) == self.cfg.sink,
+            }
+            for iid, block in self.cfg.sinks.items()
+            if isinstance(block, dict)
+        ]
 
     def _config_path(self) -> Path:
         if self.cfg.path:
@@ -399,6 +423,7 @@ class Daemon:
             "ok": True,
             "configured": self.cfg.sink,
             "available": available_sinks(),
+            "instances": self._sink_instances_payload(),
         }
 
     def _handle_config_get(self) -> dict:
@@ -408,14 +433,14 @@ class Daemon:
             cfg = self.cfg
             config = config_to_dict(cfg)
             config_path = str(self._config_path())
-            available = sorted(set(available_sinks()) | set(self.router.known_names()))
             sink_options = self._all_sink_options()
             configured_source = cfg.audio.source
         meta = {
             "version": __version__,
             "config_path": config_path,
             "sinks": sink_options,
-            "available_sinks": available,
+            "available_sinks": available_sinks(),
+            "sink_types": sink_types(),
             "audio_sources": list_audio_sources(configured_source),
             "stt_models": list(STT_MODELS),
             "stt_devices": list(STT_DEVICES),
@@ -453,10 +478,15 @@ class Daemon:
             except Exception as exc:  # noqa: BLE001
                 self.log.exception("config apply failed: %s", exc)
                 return {"ok": False, "error": f"config: could not apply: {exc}"}
+            enabled_ids = [
+                iid
+                for iid, block in new_cfg.sinks.items()
+                if isinstance(block, dict) and block.get("enabled")
+            ]
             self.log.info(
                 "config updated sink=%s enabled=%s stt_restarted=%s",
                 new_cfg.sink,
-                ",".join(new_cfg.enabled_sinks),
+                ",".join(enabled_ids),
                 applied.get("stt_restarted"),
             )
             return {
@@ -515,7 +545,11 @@ class Daemon:
             ).start()
         return {
             "sink": new_cfg.sink,
-            "enabled_sinks": list(new_cfg.enabled_sinks),
+            "enabled_sinks": [
+                iid
+                for iid, block in new_cfg.sinks.items()
+                if isinstance(block, dict) and block.get("enabled")
+            ],
             "stt_restarted": new_stt is not None,
             "outbox": {
                 "poll_seconds": new_cfg.outbox.poll_seconds,

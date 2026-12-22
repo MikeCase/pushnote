@@ -165,27 +165,69 @@ def _error_detail(res: HttpResult) -> str:
     return detail
 
 
-@register("anchor")
+@register(
+    "anchor",
+    label="Anchor",
+    description="A self-hosted Anchor server: one rolling daily note tagged voice.",
+    fields=[
+        {
+            "key": "base_url",
+            "label": "Server URL",
+            "type": "text",
+            "default": "http://localhost:3240",
+            "required": True,
+        },
+        {
+            "key": "token_file",
+            "label": "Token file",
+            "type": "text",
+            "default": "~/.config/pushnote/anchor.token",
+            "required": True,
+        },
+        {
+            "key": "tag",
+            "label": "Tag",
+            "type": "text",
+            "default": "voice",
+            "required": True,
+        },
+        {
+            "key": "timeout_s",
+            "label": "Timeout (s)",
+            "type": "number",
+            "default": 10,
+            "required": False,
+        },
+    ],
+)
 class AnchorSink:
     name = "anchor"
 
     def __init__(
         self,
-        cfg: dict | None = None,
+        base_url: str | dict | None = None,
+        token_file: str = DEFAULT_TOKEN_FILE,
+        tag: str = DEFAULT_TAG,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
         *,
         requester: Requester | None = None,
         token: str | None = None,
     ):
-        block = cfg or {}
-        raw_base = str(block.get("base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL)
+        if isinstance(base_url, dict):
+            block = base_url
+            base_url = block.get("base_url", DEFAULT_BASE_URL)
+            token_file = block.get("token_file", DEFAULT_TOKEN_FILE)
+            tag = block.get("tag", DEFAULT_TAG)
+            timeout_s = block.get("timeout_s", DEFAULT_TIMEOUT_S)
+        raw_base = str(base_url or DEFAULT_BASE_URL)
         self.base_url = raw_base.rstrip("/")
-        raw_token_file = str(
-            block.get("token_file", DEFAULT_TOKEN_FILE) or DEFAULT_TOKEN_FILE
-        )
+        raw_token_file = str(token_file or DEFAULT_TOKEN_FILE)
         self.token_file = Path(raw_token_file).expanduser()
-        tag_value = block.get("tag", DEFAULT_TAG)
-        self.tag = DEFAULT_TAG if tag_value is None else str(tag_value).strip()
-        raw_timeout = block.get("timeout_s", DEFAULT_TIMEOUT_S)
+        if tag is None:
+            self.tag = DEFAULT_TAG
+        else:
+            self.tag = str(tag).strip()
+        raw_timeout = timeout_s
         try:
             self.timeout_s = float(raw_timeout)
         except (TypeError, ValueError) as exc:

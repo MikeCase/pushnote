@@ -122,12 +122,16 @@ def make_daemon(
 ):
     cfg = Config(
         sink=sink_name,
-        sinks={sink_name: {}},
         audio=AudioConfig(),
         stt=STTConfig(),
         preview=PreviewConfig(mode="auto", timeout_s=1.0),
         outbox=outbox_cfg or OutboxConfig(poll_seconds=60.0, backoff_s=[300.0, 600.0]),
     )
+    cfg.sinks[sink_name] = {
+        "type": sink_name,
+        "label": sink_name.replace("_", " ").title(),
+        "enabled": True,
+    }
     audio = FakeAudio(tmp_path / "fake.wav")
     stt = FakeSTT()
     notifier = notifier or FakeNotifier()

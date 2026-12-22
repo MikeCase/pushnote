@@ -176,11 +176,15 @@ def make_daemon(
     if cfg is None:
         cfg = Config(
             sink="fake",
-            sinks={"fake": {}},
             audio=AudioConfig(),
             stt=STTConfig(),
             preview=PreviewConfig(mode="auto", timeout_s=1.0),
         )
+        cfg.sinks["fake"] = {
+            "type": "fake",
+            "label": "Fake",
+            "enabled": True,
+        }
         if sink is None:
             sink = FakeSink()
     audio = FakeAudio(tmp_path / "fake.wav")
@@ -281,7 +285,7 @@ def test_ipc_round_trip_toggle_transcribe_save_last(env):
     options = env["notifier"].destination_options[0]
     assert options is not None
     assert options[0] == ("fake", "Fake")
-    assert ("markdown", "Markdown") in options
+    assert ("markdown", "Markdown folder") in options
     assert env["notifier"].default_destinations[0] == "fake"
 
     last = call(sock, "last")
@@ -299,8 +303,15 @@ def test_ipc_routes_note_to_chosen_destination(tmp_path):
     notifier = FakeNotifier(selected_destination="other")
     cfg = Config(
         sink="markdown",
-        enabled_sinks=["markdown", "other"],
-        sinks={"markdown": {"dir": str(tmp_path / "daily")}, "other": {}},
+        sinks={
+            "markdown": {
+                "type": "markdown",
+                "label": "Markdown folder",
+                "enabled": True,
+                "dir": str(tmp_path / "daily"),
+            },
+            "other": {"type": "other", "label": "Other", "enabled": True},
+        },
         audio=AudioConfig(),
         stt=STTConfig(),
         preview=PreviewConfig(mode="auto", timeout_s=1.0),
@@ -334,7 +345,7 @@ def test_ipc_routes_note_to_chosen_destination(tmp_path):
         assert not (tmp_path / "daily").exists()
 
         options = notifier.destination_options[0]
-        assert options == [("markdown", "Markdown"), ("other", "Other")]
+        assert options == [("markdown", "Markdown folder"), ("other", "Other")]
         assert notifier.default_destinations[0] == "markdown"
     finally:
         e["daemon"].stop()

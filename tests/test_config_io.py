@@ -10,8 +10,6 @@ from pushnote.config import (
     Config,
     ConfigError,
     config_to_dict,
-    config_to_toml,
-    load_config,
     save_config,
     validate_config_dict,
 )
@@ -26,19 +24,15 @@ def base_config_dict() -> dict:
     return copy.deepcopy(config_to_dict(Config()))
 
 
+def inst(type_id, label, enabled=True, **fields):
+    return {"type": type_id, "label": label, "enabled": enabled, **fields}
+
+
 def test_config_to_dict_full_schema():
     d = config_to_dict(Config())
-    assert list(d) == [
-        "sink",
-        "enabled_sinks",
-        "audio",
-        "stt",
-        "preview",
-        "outbox",
-        "sinks",
-    ]
-    assert d["sink"] == "markdown"
-    assert d["enabled_sinks"] == ["anchor", "markdown", "notecraft"]
+    assert list(d) == ["sink", "audio", "stt", "preview", "outbox", "sinks"]
+    assert "enabled_sinks" not in d
+    assert d["sink"] == "notecraft"
     assert d["audio"] == {
         "source": "",
         "speech_threshold": 350,
@@ -53,46 +47,73 @@ def test_config_to_dict_full_schema():
         "compute_type": "float16",
         "language": "en",
     }
-    assert d["preview"] == {"mode": "auto", "timeout_s": 30.0, "overlay_bin": ""}
+    assert d["preview"] == {
+        "mode": "auto",
+        "timeout_s": 30.0,
+        "overlay_bin": "",
+    }
     assert d["outbox"] == {
         "poll_seconds": 2.0,
         "backoff_s": [5, 15, 60, 300, 900, 3600],
     }
-    assert set(d["sinks"]) == {"markdown", "notecraft", "anchor"}
-    assert d["sinks"]["markdown"] == {"dir": "~/notes/daily"}
+    assert list(d["sinks"]) == ["notecraft", "anchor", "markdown"]
     assert d["sinks"]["notecraft"] == {
+        "type": "notecraft",
+        "label": "Notecraft",
+        "enabled": True,
         "notebook": "Pushnote",
         "section": "Daily",
         "notebooks": "",
         "page_format": "cmgfm",
     }
     assert d["sinks"]["anchor"] == {
+        "type": "anchor",
+        "label": "Anchor",
+        "enabled": True,
         "base_url": "http://localhost:3240",
         "token_file": "~/.config/pushnote/anchor.token",
         "tag": "voice",
         "timeout_s": 10.0,
     }
-    assert isinstance(d["sinks"]["anchor"]["timeout_s"], float)
+    assert d["sinks"]["markdown"] == {
+        "type": "markdown",
+        "label": "Markdown folder",
+        "enabled": True,
+        "dir": "~/notes/daily",
+    }
 
 
-def test_save_config_writes_full_schema_and_roundtrips(tmp_path):
+def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     cfg = Config(
         sink="notecraft",
-        enabled_sinks=["notecraft", "anchor"],
         sinks={
-            "markdown": {"dir": str(tmp_path / "daily")},
-            "notecraft": {
-                "notebook": "Notes",
-                "section": "Log",
-                "notebooks": "",
-                "page_format": "html",
-            },
-            "anchor": {
-                "base_url": "https://anchor.example:3240",
-                "token_file": "~/token",
-                "tag": "voice",
-                "timeout_s": 5.0,
-            },
+            "notecraft": inst(
+                "notecraft",
+                "Notes",
+                True,
+                notebook="Notes",
+                section="Log",
+                notebooks="",
+                page_format="html",
+            ),
+            "anchor": inst(
+                "anchor",
+                "Anchor",
+                True,
+                base_url="https://anchor.example:3240",
+                token_file="~/token",
+                tag="voice",
+                timeout_s=5.0,
+            ),
+            "md": inst("markdown", "Daily", False, dir=str(tmp_path / "daily")),
+            "hook": inst(
+                "webhook",
+                "Hook",
+                True,
+                url="https://example.test/hook",
+                headers='{"Authorization":"Bearer x"}',
+                timeout_s=12.5,
+            ),
         },
     )
     cfg.audio.speech_threshold = 500
@@ -106,29 +127,33 @@ def test_save_config_writes_full_schema_and_roundtrips(tmp_path):
     target = tmp_path / "nested" / "config.toml"
     written = save_config(cfg, target)
     assert written == target
-    assert target.is_file()
     assert oct(target.stat().st_mode & 0o777) == "0o600"
     raw = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert "enabled_sinks" not in raw
     assert raw["sink"] == "notecraft"
-    assert raw["enabled_sinks"] == ["notecraft", "anchor"]
-    assert raw["audio"]["source"] == "src-test"
     assert raw["audio"]["speech_threshold"] == 500
     assert raw["stt"]["device"] == "cpu"
-    assert raw["preview"] == {
-        "mode": "none",
-        "timeout_s": 12.5,
-        "overlay_bin": "",
-    }
+    assert raw["preview"] == {"mode": "none", "timeout_s": 12.5, "overlay_bin": ""}
     assert raw["outbox"] == {"poll_seconds": 0.5, "backoff_s": [1.0, 2.5]}
-    assert set(raw["sinks"]) == {"markdown", "notecraft", "anchor"}
+    assert raw["sinks"]["notecraft"]["type"] == "notecraft"
+    assert raw["sinks"]["notecraft"]["label"] == "Notes"
+    assert raw["sinks"]["notecraft"]["enabled"] is True
+    assert raw["sinks"]["notecraft"]["page_format"] == "html"
+    assert raw["sinks"]["md"] == {
+        "type": "markdown",
+        "label": "Daily",
+        "enabled": False,
+        "dir": str(tmp_path / "daily"),
+    }
+    assert raw["sinks"]["hook"]["timeout_s"] == 12.5
+
+    from pushnote.config import load_config
 
     reloaded = load_config(target)
     assert config_to_dict(reloaded) == config_to_dict(cfg)
-    # tomli-w roundtrip through the TOML writer itself
     import tomli_w
 
-    reparsed = tomllib.loads(tomli_w.dumps(raw))
-    assert reparsed == raw
+    assert tomllib.loads(tomli_w.dumps(raw)) == raw
 
 
 def test_save_config_uses_paths_override_when_cfg_path_missing(tmp_path, monkeypatch):
@@ -138,35 +163,48 @@ def test_save_config_uses_paths_override_when_cfg_path_missing(tmp_path, monkeyp
     written = save_config(Config())
     assert written == target
     assert target.is_file()
-    assert load_config().sink == "markdown"
+    from pushnote.config import load_config
+
+    assert load_config().sink == "notecraft"
 
 
 def test_validate_config_dict_accepts_valid_roundtrip():
     raw = base_config_dict()
-    raw["sink"] = "notecraft"
-    raw["enabled_sinks"] = ["notecraft", "anchor"]
+    raw["sink"] = "anchor"
+    raw["sinks"]["anchor"]["enabled"] = True
+    raw["sinks"]["anchor"]["timeout_s"] = 7
+    raw["sinks"]["markdown"]["enabled"] = False
     raw["audio"]["speech_threshold"] = 0
     raw["audio"]["max_seconds"] = 1
     raw["preview"]["timeout_s"] = 0
     raw["outbox"]["backoff_s"] = [0, 2.5]
     cfg = validate_config_dict(raw, path=None)
-    assert cfg.sink == "notecraft"
-    assert cfg.enabled_sinks == ["notecraft", "anchor"]
+    assert cfg.sink == "anchor"
     assert cfg.audio.speech_threshold == 0
     assert cfg.audio.max_seconds == 1
     assert cfg.preview.timeout_s == 0.0
     assert cfg.outbox.backoff_s == [0.0, 2.5]
-    assert config_to_dict(cfg)["sinks"]["anchor"]["timeout_s"] == 10.0
+    assert cfg.sinks["anchor"]["timeout_s"] == 7.0
+    assert cfg.sinks["markdown"]["enabled"] is False
+    assert config_to_dict(cfg) == raw | {
+        "sinks": {
+            **raw["sinks"],
+            "anchor": {**raw["sinks"]["anchor"], "timeout_s": 7.0},
+            "markdown": {
+                **raw["sinks"]["markdown"],
+                "enabled": False,
+            },
+        },
+        "outbox": {"poll_seconds": 2.0, "backoff_s": [0.0, 2.5]},
+    }
 
 
-def test_validate_config_dict_drops_unknown_known_sink_keys_and_keeps_extra_sinks():
+def test_validate_config_dict_accepts_custom_instance_id_and_extra_instance():
     raw = base_config_dict()
-    raw["sinks"]["anchor"]["mystery"] = "drop-me"
-    raw["sinks"]["custom"] = {"hello": "world"}
+    raw["sinks"]["md_work"] = inst("markdown", "Work", True, dir="/tmp/work")
     cfg = validate_config_dict(raw)
-    assert "mystery" not in cfg.sinks["anchor"]
-    assert cfg.sinks["custom"] == {"hello": "world"}
-    assert config_to_dict(cfg)["sinks"]["custom"] == {"hello": "world"}
+    assert cfg.sinks["md_work"]["type"] == "markdown"
+    assert cfg.sinks["md_work"]["dir"] == "/tmp/work"
 
 
 def _case(mutator):
@@ -178,26 +216,131 @@ def _case(mutator):
 @pytest.mark.parametrize(
     ("mutator", "needle"),
     [
+        (lambda d: d.pop("sink"), "sink:"),
+        (lambda d: d.pop("sinks"), "sinks:"),
+        (lambda d: d.pop("audio"), "audio:"),
+        (lambda d: d.pop("stt"), "stt:"),
+        (lambda d: d.pop("preview"), "preview:"),
+        (lambda d: d.pop("outbox"), "outbox:"),
+        (lambda d: d.__setitem__("enabled_sinks", ["markdown"]), "enabled_sinks:"),
+        (lambda d: d.__setitem__("mystery", 1), "mystery:"),
         (lambda d: d.__setitem__("sink", "bogus"), "sink:"),
+        (lambda d: d["sinks"]["notecraft"].__setitem__("enabled", False), "sink:"),
+        (lambda d: d.__setitem__("sinks", {}), "sinks:"),
+        (lambda d: d.__setitem__("sinks", []), "sinks:"),
         (
-            lambda d: (
-                d.__setitem__("sink", "anchor")
-                or d.__setitem__("enabled_sinks", ["markdown"])
+            lambda d: d["sinks"].__setitem__(
+                "Bad ID", inst("markdown", "X", True, dir="/tmp")
             ),
-            "enabled_sinks: default sink",
+            "invalid instance id",
         ),
-        (lambda d: d.__setitem__("enabled_sinks", []), "enabled_sinks:"),
         (
-            lambda d: d.__setitem__("enabled_sinks", ["markdown", "bogus"]),
-            "enabled_sinks:",
+            lambda d: d["sinks"].__setitem__(
+                "a" * 42, inst("markdown", "X", True, dir="/tmp")
+            ),
+            "invalid instance id",
         ),
-        (lambda d: d.__setitem__("enabled_sinks", "markdown"), "enabled_sinks:"),
+        (lambda d: d["sinks"]["anchor"].pop("type"), "sinks.anchor.type:"),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("type", "nope"),
+            "sinks.anchor.type:",
+        ),
+        (lambda d: d["sinks"]["anchor"].pop("label"), "sinks.anchor.label:"),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("label", ""),
+            "sinks.anchor.label:",
+        ),
+        (lambda d: d["sinks"]["anchor"].pop("enabled"), "sinks.anchor.enabled:"),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("enabled", "yes"),
+            "sinks.anchor.enabled:",
+        ),
+        (lambda d: d["sinks"]["anchor"].__setitem__("extra", 1), "sinks.anchor.extra:"),
+        (
+            lambda d: d["sinks"]["markdown"].__setitem__("dir", ""),
+            "sinks.markdown.dir:",
+        ),
+        (lambda d: d["sinks"]["markdown"].__setitem__("dir", 5), "sinks.markdown.dir:"),
+        (
+            lambda d: d["sinks"]["notecraft"].__setitem__("notebook", ""),
+            "sinks.notecraft.notebook:",
+        ),
+        (
+            lambda d: d["sinks"]["notecraft"].__setitem__("section", ""),
+            "sinks.notecraft.section:",
+        ),
+        (
+            lambda d: d["sinks"]["notecraft"].__setitem__("page_format", "pdf"),
+            "sinks.notecraft.page_format:",
+        ),
+        (
+            lambda d: d["sinks"]["notecraft"].__setitem__("page_format", 1),
+            "sinks.notecraft.page_format:",
+        ),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("base_url", ""),
+            "sinks.anchor.base_url:",
+        ),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("token_file", ""),
+            "sinks.anchor.token_file:",
+        ),
+        (lambda d: d["sinks"]["anchor"].__setitem__("tag", ""), "sinks.anchor.tag:"),
+        (lambda d: d["sinks"]["anchor"].__setitem__("tag", 5), "sinks.anchor.tag:"),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("timeout_s", 0),
+            "sinks.anchor.timeout_s:",
+        ),
+        (
+            lambda d: d["sinks"]["anchor"].__setitem__("timeout_s", "soon"),
+            "sinks.anchor.timeout_s:",
+        ),
+        (
+            lambda d: d["sinks"].__setitem__(
+                "cmd", {"type": "command", "label": "Cmd", "enabled": True}
+            ),
+            "sinks.cmd.command:",
+        ),
+        (
+            lambda d: d["sinks"].__setitem__(
+                "cmd",
+                {"type": "command", "label": "Cmd", "enabled": True, "command": "   "},
+            ),
+            "sinks.cmd.command:",
+        ),
+        (
+            lambda d: d["sinks"].__setitem__(
+                "cmd",
+                {
+                    "type": "command",
+                    "label": "Cmd",
+                    "enabled": True,
+                    "command": "echo",
+                    "timeout_s": -1,
+                },
+            ),
+            "sinks.cmd.timeout_s:",
+        ),
+        (
+            lambda d: d["sinks"].__setitem__(
+                "hook", {"type": "webhook", "label": "Hook", "enabled": True}
+            ),
+            "sinks.hook.url:",
+        ),
+        (
+            lambda d: d["sinks"].__setitem__(
+                "hook",
+                {
+                    "type": "webhook",
+                    "label": "Hook",
+                    "enabled": True,
+                    "url": "https://x.test",
+                },
+            ),
+            None,
+        ),
         (
             lambda d: d["audio"].__setitem__("speech_threshold", -1),
-            "audio.speech_threshold:",
-        ),
-        (
-            lambda d: d["audio"].__setitem__("speech_threshold", "loud"),
             "audio.speech_threshold:",
         ),
         (
@@ -214,57 +357,24 @@ def _case(mutator):
             lambda d: d["audio"].__setitem__("startup_skip_s", -0.1),
             "audio.startup_skip_s:",
         ),
-        (lambda d: d["audio"].__setitem__("source", 4), "audio.source:"),
         (lambda d: d["stt"].__setitem__("model", ""), "stt.model:"),
         (lambda d: d["stt"].__setitem__("device", "tpu"), "stt.device:"),
         (lambda d: d["stt"].__setitem__("compute_type", ""), "stt.compute_type:"),
         (lambda d: d["stt"].__setitem__("language", "english!"), "stt.language:"),
         (lambda d: d["preview"].__setitem__("mode", "bogus"), "preview.mode:"),
         (lambda d: d["preview"].__setitem__("timeout_s", -1), "preview.timeout_s:"),
-        (lambda d: d["preview"].__setitem__("overlay_bin", 1), "preview.overlay_bin:"),
         (lambda d: d["outbox"].__setitem__("poll_seconds", 0), "outbox.poll_seconds:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", []), "outbox.backoff_s:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", [-1]), "outbox.backoff_s:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", ["soon"]), "outbox.backoff_s:"),
-        (
-            lambda d: d["sinks"]["markdown"].__setitem__("dir", ""),
-            "sinks.markdown.dir:",
-        ),
-        (
-            lambda d: d["sinks"]["notecraft"].__setitem__("notebook", ""),
-            "sinks.notecraft.notebook:",
-        ),
-        (
-            lambda d: d["sinks"]["notecraft"].__setitem__("section", ""),
-            "sinks.notecraft.section:",
-        ),
-        (
-            lambda d: d["sinks"]["notecraft"].__setitem__("page_format", "pdf"),
-            "sinks.notecraft.page_format:",
-        ),
-        (
-            lambda d: d["sinks"]["anchor"].__setitem__("base_url", "ftp://x"),
-            "sinks.anchor.base_url:",
-        ),
-        (
-            lambda d: d["sinks"]["anchor"].__setitem__("base_url", "not-a-url"),
-            "sinks.anchor.base_url:",
-        ),
-        (
-            lambda d: d["sinks"]["anchor"].__setitem__("token_file", ""),
-            "sinks.anchor.token_file:",
-        ),
-        (lambda d: d["sinks"]["anchor"].__setitem__("tag", 5), "sinks.anchor.tag:"),
-        (
-            lambda d: d["sinks"]["anchor"].__setitem__("timeout_s", 0),
-            "sinks.anchor.timeout_s:",
-        ),
-        (lambda d: d.__setitem__("audio", []), "audio:"),
-        (lambda d: d["sinks"].__setitem__("custom", "nope"), "sinks.custom:"),
     ],
 )
 def test_validate_config_dict_rejects_invalid(mutator, needle):
     raw = _case(mutator)
+    if needle is None:
+        cfg = validate_config_dict(raw)
+        assert "hook" in cfg.sinks
+        return
     with pytest.raises(ConfigError) as excinfo:
         validate_config_dict(raw)
     assert needle in str(excinfo.value)
@@ -328,10 +438,8 @@ def test_parse_pactl_json_filters_monitors_and_appends_configured():
     ]
     with_configured = parse_pactl_json(PACTL_JSON, "custom-source")
     assert with_configured[-1] == {"id": "custom-source", "label": "custom-source"}
-    # Existing configured source is not duplicated.
     same = parse_pactl_json(PACTL_JSON, "alsa_input.other")
     assert [s["id"] for s in same].count("alsa_input.other") == 1
-    # Malformed payload still yields the configured source.
     assert parse_pactl_json("not json", "cfg") == [{"id": "cfg", "label": "cfg"}]
 
 

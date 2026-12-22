@@ -152,25 +152,77 @@ def _is_conflict(res: CliResult) -> bool:
     return any(marker in text for marker in _CONFLICT_MARKERS)
 
 
-@register("notecraft")
+@register(
+    "notecraft",
+    label="Notecraft",
+    description="A NoteCraft notebook with a Daily section and one page per day.",
+    fields=[
+        {
+            "key": "notebook",
+            "label": "Notebook",
+            "type": "text",
+            "default": "Pushnote",
+            "required": True,
+        },
+        {
+            "key": "section",
+            "label": "Section",
+            "type": "text",
+            "default": "Daily",
+            "required": True,
+        },
+        {
+            "key": "notebooks",
+            "label": "Notebooks folder (optional)",
+            "type": "text",
+            "default": "",
+            "required": False,
+            "hint": "Empty = NoteCraft's default notebooks folder",
+        },
+        {
+            "key": "page_format",
+            "label": "Page format",
+            "type": "choice",
+            "default": "cmgfm",
+            "required": False,
+            "options": [
+                {"value": "cmgfm", "label": "Markdown (cmgfm)"},
+                {"value": "html", "label": "HTML"},
+                {"value": "", "label": "Notebook default"},
+            ],
+        },
+    ],
+)
 class NotecraftSink:
     name = "notecraft"
 
     def __init__(
         self,
-        cfg: dict | None = None,
+        notebook: str | dict | None = DEFAULT_NOTEBOOK,
+        section: str = DEFAULT_SECTION,
+        notebooks: str = "",
+        page_format: str = DEFAULT_PAGE_FORMAT,
         *,
         runner: Runner | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
     ):
-        block = cfg or {}
-        self.notebook = str(block.get("notebook", DEFAULT_NOTEBOOK) or DEFAULT_NOTEBOOK)
-        self.section = str(block.get("section", DEFAULT_SECTION) or DEFAULT_SECTION)
-        raw_notebooks = str(block.get("notebooks", "") or "").strip()
+        if isinstance(notebook, dict):
+            block = notebook
+            notebook = block.get("notebook", DEFAULT_NOTEBOOK)
+            section = block.get("section", DEFAULT_SECTION)
+            notebooks = block.get("notebooks", "")
+            page_format = block.get("page_format", DEFAULT_PAGE_FORMAT)
+        self.notebook = str(notebook or DEFAULT_NOTEBOOK)
+        self.section = str(section or DEFAULT_SECTION)
+        raw_notebooks = str(notebooks or "").strip()
         self.notebooks: Path | None = (
             Path(raw_notebooks).expanduser() if raw_notebooks else None
         )
-        fmt = str(block.get("page_format", DEFAULT_PAGE_FORMAT) or "").strip().lower()
+        fmt = (
+            str(page_format if page_format is not None else DEFAULT_PAGE_FORMAT)
+            .strip()
+            .lower()
+        )
         if fmt == "md":
             fmt = "cmgfm"
         if fmt not in ("", "cmgfm", "html"):

@@ -47,3 +47,12 @@ def state_dir() -> Path:
     xdg = os.environ.get("XDG_STATE_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "state"
     return base / "pushnote"
+
+
+def plugins_dir() -> Path:
+    override = _env_path("PUSHNOTE_PLUGINS_DIR")
+    if override is not None:
+        return override
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "pushnote" / "plugins"

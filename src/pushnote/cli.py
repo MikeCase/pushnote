@@ -149,8 +149,19 @@ def cmd_sinks(args: argparse.Namespace) -> int:
     except ipc.IpcError as exc:
         _print_ipc_error("sinks", exc)
         return 1
-    print(f"configured: {resp.get('configured', '')}")
-    print("available: " + ", ".join(resp.get("available", [])))
+    print(f"default: {resp.get('configured', '')}")
+    instances = resp.get("instances")
+    if instances:
+        for inst in instances:
+            flags = []
+            flags.append("enabled" if inst.get("enabled") else "disabled")
+            if inst.get("default"):
+                flags.append("default")
+            print(
+                f"  {inst.get('id', '')}  type={inst.get('type', '')}  "
+                f"label={inst.get('label', '')!r}  [{', '.join(flags)}]"
+            )
+    print("available types: " + ", ".join(resp.get("available", [])))
     return 0
 
 
@@ -353,8 +364,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"config: {cfg_path} [{status}]")
     try:
         cfg = load_config(cfg_path)
+        enabled_ids = [
+            iid
+            for iid, block in cfg.sinks.items()
+            if isinstance(block, dict) and block.get("enabled", True)
+        ]
         print(
-            f"  sink={cfg.sink} enabled_sinks={','.join(cfg.enabled_sinks)} "
+            f"  sink={cfg.sink} enabled={','.join(enabled_ids)} "
             f"source={cfg.audio.source or '(PipeWire default)'} "
             f"stt.model={cfg.stt.model} stt.device={cfg.stt.device} "
             f"preview.mode={cfg.preview.mode} preview.timeout_s={cfg.preview.timeout_s:g}"
@@ -379,6 +395,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"notecraft-cli: {notecraft}" + (f" [{version}]" if version else ""))
     else:
         print("notecraft-cli: MISSING [sinks.notecraft unavailable]")
+
+    from .sinks import load_plugins, plugin_type_ids, sink_type_ids
+
+    load_plugins()
+    plugin_ids = plugin_type_ids()
+    plugin_dir = paths.plugins_dir()
+    plugin_files = 0
+    try:
+        if plugin_dir.is_dir():
+            plugin_files = len(
+                [
+                    p
+                    for p in plugin_dir.iterdir()
+                    if p.is_file() and p.suffix == ".py" and not p.name.startswith("_")
+                ]
+            )
+    except OSError:
+        plugin_files = 0
+    print("sink types: " + ", ".join(sink_type_ids()))
+    print(
+        f"plugins: {plugin_dir} "
+        f"[{len(plugin_ids)} loaded type(s), {plugin_files} file(s)]"
+    )
 
     from .sinks.anchor import DEFAULT_BASE_URL, DEFAULT_TOKEN_FILE
 

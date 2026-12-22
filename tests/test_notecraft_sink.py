@@ -410,6 +410,9 @@ def test_factory_and_registry_list_notecraft(tmp_path):
         sink="notecraft",
         sinks={
             "notecraft": {
+                "type": "notecraft",
+                "label": "Notecraft",
+                "enabled": True,
                 "notebook": "My Notes",
                 "section": "Log",
                 "notebooks": str(tmp_path),
@@ -542,7 +545,20 @@ def test_cli_errors_classified(tmp_path):
 
 
 def test_lazy_when_cli_missing(tmp_path):
-    cfg = Config(sink="notecraft", sinks={})
+    cfg = Config(
+        sink="notecraft",
+        sinks={
+            "notecraft": {
+                "type": "notecraft",
+                "label": "Notecraft",
+                "enabled": True,
+                "notebook": "Pushnote",
+                "section": "Daily",
+                "notebooks": "",
+                "page_format": "cmgfm",
+            }
+        },
+    )
     sink = create_sink(cfg)
     assert isinstance(sink, NotecraftSink)
 

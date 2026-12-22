@@ -58,7 +58,7 @@ def test_config_get_prints_pretty_json(monkeypatch, capsys):
 
     sample = {
         "ok": True,
-        "config": {"sink": "markdown", "enabled_sinks": ["markdown"]},
+        "config": {"sink": "notecraft", "sinks": {}},
         "meta": {"version": "0.1.0"},
     }
     calls = []
@@ -100,3 +100,85 @@ def test_config_set_reads_stdin_and_posts_config(monkeypatch, capsys):
     assert cli.main(["config", "set"]) == 0
     assert posted == {"cmd": "config.set", "config": {"sink": "markdown"}}
     assert json.loads(capsys.readouterr().out)["ok"] is True
+
+
+def test_sinks_prints_instances_and_types(monkeypatch, capsys):
+    def fake_request(cmd, **kwargs):
+        return {
+            "ok": True,
+            "configured": "notecraft",
+            "available": ["anchor", "command", "markdown", "notecraft", "webhook"],
+            "instances": [
+                {
+                    "id": "notecraft",
+                    "type": "notecraft",
+                    "label": "Notecraft",
+                    "enabled": True,
+                    "default": True,
+                },
+                {
+                    "id": "md2",
+                    "type": "markdown",
+                    "label": "Archive",
+                    "enabled": False,
+                    "default": False,
+                },
+            ],
+        }
+
+    monkeypatch.setattr(cli.ipc, "request", fake_request)
+    assert cli.main(["sinks"]) == 0
+    out = capsys.readouterr().out
+    assert "default: notecraft" in out
+    assert "notecraft  type=notecraft  label='Notecraft'  [enabled, default]" in out
+    assert "md2  type=markdown  label='Archive'  [disabled]" in out
+    assert "available types: anchor, command, markdown, notecraft, webhook" in out
+
+
+def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
+    cfg_path = tmp_path / "config.toml"
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    (plugins / "doctor_plugin.py").write_text(
+        "from pushnote.sinks import register\n"
+        "@register('doctorplug', label='Doctor Plug', fields=[])\n"
+        "class DoctorPlug:\n"
+        "    name = 'doctorplug'\n"
+        "    def add_note(self, note):\n"
+        "        from pushnote.sinks import Receipt\n"
+        "        return Receipt(id=note.id)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PUSHNOTE_PLUGINS_DIR", str(plugins))
+    monkeypatch.setattr(cli.paths, "config_path", lambda: cfg_path)
+    monkeypatch.setattr(cli, "_tcp_reachable", lambda url: True)
+    monkeypatch.setattr(cli, "_default_source", lambda: "test-source")
+    monkeypatch.setattr(cli, "_cuda_device_count", lambda: "0")
+    monkeypatch.setattr(cli, "_model_cache_info", lambda model: (None, None))
+    monkeypatch.setattr(cli, "_which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+
+    def no_daemon(cmd, **kwargs):
+        raise cli.ipc.IpcError("not running")
+
+    monkeypatch.setattr(cli.ipc, "request", no_daemon)
+    assert cli.main(["doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "sink=notecraft enabled=notecraft,anchor,markdown" in out
+    types_line = next(
+        line for line in out.splitlines() if line.startswith("sink types:")
+    )
+    for type_id in (
+        "markdown",
+        "notecraft",
+        "anchor",
+        "command",
+        "webhook",
+        "doctorplug",
+    ):
+        assert type_id in types_line
+    plugins_line = next(
+        line for line in out.splitlines() if line.startswith("plugins:")
+    )
+    assert str(plugins) in plugins_line
+    assert "loaded type(s), 1 file(s)" in plugins_line

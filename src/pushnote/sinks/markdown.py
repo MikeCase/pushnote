@@ -16,14 +16,36 @@ def _marker(note_id: str) -> str:
     return f"<!-- pushnote:id:{note_id} -->"
 
 
-@register("markdown")
+@register(
+    "markdown",
+    label="Markdown / Obsidian folder",
+    description=(
+        "Daily Markdown files in a folder — point it at an Obsidian vault/"
+        "daily-notes folder or any folder."
+    ),
+    fields=[
+        {
+            "key": "dir",
+            "label": "Folder",
+            "type": "text",
+            "default": "~/notes/daily",
+            "required": True,
+            "hint": "Point at an Obsidian daily-notes folder or any folder.",
+        }
+    ],
+)
 class MarkdownSink:
     name = "markdown"
 
-    def __init__(self, cfg: dict | None = None):
-        block = cfg or {}
-        directory = block.get("dir", DEFAULT_MARKDOWN_DIR) or DEFAULT_MARKDOWN_DIR
-        self.dir = Path(str(directory)).expanduser()
+    def __init__(self, dir: str | dict | None = None, **kwargs):
+        block = dir if isinstance(dir, dict) else (kwargs.get("cfg") or {})
+        if isinstance(dir, dict):
+            directory = block.get("dir", DEFAULT_MARKDOWN_DIR)
+        elif dir is not None:
+            directory = dir
+        else:
+            directory = block.get("dir", DEFAULT_MARKDOWN_DIR)
+        self.dir = Path(str(directory or DEFAULT_MARKDOWN_DIR)).expanduser()
 
     def _path_for(self, note: Note) -> Path:
         day = note.created_at.strftime("%Y-%m-%d")

@@ -1,4 +1,3 @@
-import json
 import threading
 import time
 
@@ -9,16 +8,14 @@ from pushnote.audio import AudioRecorder
 from pushnote.config import (
     AudioConfig,
     Config,
-    PreviewConfig,
-    STTConfig,
     config_to_dict,
     load_config,
     save_config,
+    validate_config_dict,
 )
 from pushnote.context import Context
 from pushnote.daemon import Daemon
 from pushnote.note import Note
-from pushnote.outbox import Outbox
 
 
 class FakeAudio:
@@ -105,15 +102,6 @@ def call(sock, cmd, **kwargs):
     return ipc.request(cmd, socket_file=sock, timeout=3.0, **kwargs)
 
 
-def wait_for(predicate, timeout=2.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.01)
-    return False
-
-
 def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
     import pushnote.daemon as daemon_mod
 
@@ -126,24 +114,34 @@ def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
     )
     cfg = Config(
         sink="notecraft",
-        enabled_sinks=["notecraft", "anchor"],
         path=tmp_path / "config.toml",
     )
+    cfg.sinks["markdown"]["enabled"] = False
     daemon, sock = make_daemon(tmp_path, cfg=cfg)
     try:
         resp = call(sock, "config.get")
         assert resp["ok"] is True
         assert resp["config"] == config_to_dict(cfg)
+        assert "enabled_sinks" not in resp["config"]
         assert resp["config"]["sink"] == "notecraft"
-        assert resp["config"]["enabled_sinks"] == ["notecraft", "anchor"]
+        assert resp["config"]["sinks"]["markdown"]["enabled"] is False
         meta = resp["meta"]
         assert meta["version"] == __version__
         assert meta["config_path"] == str(tmp_path / "config.toml")
-        assert meta["sinks"][0] == {"id": "notecraft", "label": "Notecraft"}
-        sink_ids = [item["id"] for item in meta["sinks"]]
-        assert "anchor" in sink_ids and "markdown" in sink_ids
-        assert {"id": "anchor", "label": "Anchor"} in meta["sinks"]
+        assert {"id": "notecraft", "label": "Notecraft"} in meta["sinks"]
+        assert {"id": "markdown", "label": "Markdown folder"} in meta["sinks"]
         assert {"anchor", "markdown", "notecraft"} <= set(meta["available_sinks"])
+        type_ids = [t["id"] for t in meta["sink_types"]]
+        assert type_ids[:5] == [
+            "markdown",
+            "notecraft",
+            "anchor",
+            "command",
+            "webhook",
+        ]
+        by_id = {t["id"]: t for t in meta["sink_types"]}
+        assert by_id["anchor"]["fields"][0]["default"] == "http://localhost:3240"
+        assert by_id["notecraft"]["fields"][3]["type"] == "choice"
         assert meta["audio_sources"] == sources
         assert meta["stt_models"] == [
             "large-v3-turbo",
@@ -165,11 +163,7 @@ def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
 
 def test_config_set_persists_reloads_and_applies_live(tmp_path):
     config_path = tmp_path / "config.toml"
-    cfg = Config(
-        sink="notecraft",
-        enabled_sinks=["notecraft", "markdown", "anchor"],
-        path=config_path,
-    )
+    cfg = Config(sink="notecraft", path=config_path)
     old_audio = AudioRecorder(cfg.audio, tmp_path / "rec")
     created_engines: list[FakeEngine] = []
 
@@ -189,13 +183,26 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
         old_md = daemon.router.get("markdown")
         assert daemon._available_destinations() == [
             ("notecraft", "Notecraft"),
-            ("markdown", "Markdown"),
             ("anchor", "Anchor"),
+            ("markdown", "Markdown folder"),
         ]
 
         payload = config_to_dict(cfg)
         payload["sink"] = "markdown"
-        payload["enabled_sinks"] = ["markdown", "anchor"]
+        payload["sinks"]["notecraft"]["enabled"] = False
+        payload["sinks"]["markdown"]["dir"] = str(tmp_path / "new-notes")
+        payload["sinks"]["markdown"]["label"] = "New Notes"
+        payload["sinks"]["anchor"]["base_url"] = "https://anchor.example:3240/"
+        payload["sinks"]["anchor"]["token_file"] = "~/anchor.token"
+        payload["sinks"]["anchor"]["tag"] = "voice2"
+        payload["sinks"]["anchor"]["timeout_s"] = 7
+        payload["sinks"]["cmd"] = {
+            "type": "command",
+            "label": "My Command",
+            "enabled": True,
+            "command": "/bin/true",
+            "timeout_s": 3,
+        }
         payload["audio"] = {
             "source": "new-source",
             "speech_threshold": 999,
@@ -216,45 +223,34 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
             "overlay_bin": "",
         }
         payload["outbox"] = {"poll_seconds": 0.5, "backoff_s": [1, 2.5]}
-        payload["sinks"]["markdown"]["dir"] = str(tmp_path / "new-notes")
-        payload["sinks"]["notecraft"] = {
-            "notebook": "N2",
-            "section": "Log",
-            "notebooks": "",
-            "page_format": "html",
-        }
-        payload["sinks"]["anchor"] = {
-            "base_url": "https://anchor.example:3240/",
-            "token_file": "~/anchor.token",
-            "tag": "voice2",
-            "timeout_s": 7,
-        }
 
         resp = call(sock, "config.set", config=payload)
         assert resp["ok"] is True, resp
-        expected = config_to_dict(validate_from_dict(payload))
+        expected = config_to_dict(validate_config_dict(payload))
         assert resp["config"] == expected
         assert resp["applied"]["sink"] == "markdown"
-        assert resp["applied"]["enabled_sinks"] == ["markdown", "anchor"]
+        assert resp["applied"]["enabled_sinks"] == [
+            "anchor",
+            "markdown",
+            "cmd",
+        ]
         assert resp["applied"]["stt_restarted"] is True
         assert resp["applied"]["outbox"] == {
             "poll_seconds": 0.5,
             "backoff_s": [1.0, 2.5],
         }
 
-        # Persisted to disk and reloads identically from the file.
         assert config_path.is_file()
         persisted = load_config(config_path)
         assert config_to_dict(persisted) == expected
         assert persisted.sink == "markdown"
         assert persisted.sinks["anchor"]["base_url"] == "https://anchor.example:3240"
+        assert persisted.sinks["cmd"]["type"] == "command"
 
-        # config.get over the socket reflects the applied config.
         got = call(sock, "config.get")
         assert got["ok"] and got["config"] == expected
         assert got["meta"]["config_path"] == str(config_path)
 
-        # Live apply: cfg, audio, notifier, outbox, STT, router.
         assert daemon.cfg.sink == "markdown"
         assert daemon.cfg.audio.speech_threshold == 999
         assert isinstance(daemon.audio, AudioRecorder)
@@ -265,33 +261,25 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
         assert daemon.notifier.timeout_s == 12.5
         assert daemon.outbox_poll_s == 0.5
         assert daemon.outbox.backoff_s == (1.0, 2.5)
-        # New backoff applies to subsequent retryable failures.
         note = Note(id="cfg-note", text="x", context=Context())
         eid = daemon.outbox.enqueue(note, "markdown", now=100.0)
         daemon.outbox.mark_retryable(eid, "down", now=100.0)
         assert daemon.outbox.get(eid).next_attempt_at == 101.0
-        # STT swapped and warmed in the background.
         assert len(created_engines) == 1
         assert daemon.stt is created_engines[0]
         assert created_engines[0].cfg.model == "small"
         assert created_engines[0].cfg.device == "cpu"
         assert created_engines[0].warmed.wait(1.0)
-        # Router cache invalidated -> next get builds with new config.
         new_md = daemon.router.get("markdown")
         assert new_md is not old_md
         assert new_md.dir == tmp_path / "new-notes"
         assert daemon._available_destinations() == [
-            ("markdown", "Markdown"),
+            ("markdown", "New Notes"),
             ("anchor", "Anchor"),
+            ("cmd", "My Command"),
         ]
     finally:
         daemon.stop()
-
-
-def validate_from_dict(raw):
-    from pushnote.config import validate_config_dict
-
-    return validate_config_dict(raw)
 
 
 def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
@@ -302,7 +290,6 @@ def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
     daemon, sock = make_daemon(tmp_path, cfg=cfg)
     try:
         bad = config_to_dict(cfg)
-        bad["sink"] = "markdown"
         bad["audio"]["max_seconds"] = 0
         resp = call(sock, "config.set", config=bad)
         assert resp["ok"] is False
@@ -313,15 +300,27 @@ def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
 
         bad2 = config_to_dict(cfg)
         bad2["sink"] = "anchor"
-        bad2["enabled_sinks"] = ["markdown", "notecraft"]
+        bad2["sinks"]["anchor"]["enabled"] = False
         resp2 = call(sock, "config.set", config=bad2)
         assert resp2["ok"] is False
-        assert "enabled_sinks: default sink" in resp2["error"]
+        assert "sink:" in resp2["error"] and "not enabled" in resp2["error"]
         assert config_path.read_text(encoding="utf-8") == original_text
 
-        resp3 = call(sock, "config.set")
+        bad3 = config_to_dict(cfg)
+        bad3["sinks"]["cmd"] = {
+            "type": "command",
+            "label": "Cmd",
+            "enabled": True,
+            "command": "",
+        }
+        resp3 = call(sock, "config.set", config=bad3)
         assert resp3["ok"] is False
-        assert "config:" in resp3["error"]
+        assert "sinks.cmd.command:" in resp3["error"]
+        assert config_path.read_text(encoding="utf-8") == original_text
+
+        resp4 = call(sock, "config.set")
+        assert resp4["ok"] is False
+        assert "config:" in resp4["error"]
         assert config_path.read_text(encoding="utf-8") == original_text
     finally:
         daemon.stop()
@@ -349,31 +348,25 @@ def test_config_set_write_failure_is_reported_and_not_applied(tmp_path, monkeypa
         daemon.stop()
 
 
-def test_enabled_sinks_filter_destination_options_default_first(tmp_path):
-    cfg = Config(
-        sink="notecraft",
-        enabled_sinks=["anchor", "notecraft"],
-        path=tmp_path / "config.toml",
-    )
-    daemon, sock = make_daemon(tmp_path, cfg=cfg, start=False)
+def test_enabled_instances_filter_destination_options_default_first(tmp_path):
+    cfg = Config(sink="notecraft", path=tmp_path / "config.toml")
+    cfg.sinks["anchor"]["enabled"] = False
+    daemon, _sock = make_daemon(tmp_path, cfg=cfg, start=False)
     try:
         assert daemon._available_destinations() == [
             ("notecraft", "Notecraft"),
-            ("anchor", "Anchor"),
+            ("markdown", "Markdown folder"),
         ]
-        resp = daemon._handle_config_set(
-            {
-                "config": {
-                    **config_to_dict(cfg),
-                    "sink": "anchor",
-                    "enabled_sinks": ["markdown", "anchor"],
-                }
-            }
-        )
+        payload = config_to_dict(cfg)
+        payload["sink"] = "anchor"
+        payload["sinks"]["notecraft"]["enabled"] = False
+        payload["sinks"]["anchor"]["enabled"] = True
+        payload["sinks"]["anchor"]["label"] = "Home Anchor"
+        resp = daemon._handle_config_set({"config": payload})
         assert resp["ok"] is True
         assert daemon._available_destinations() == [
-            ("anchor", "Anchor"),
-            ("markdown", "Markdown"),
+            ("anchor", "Home Anchor"),
+            ("markdown", "Markdown folder"),
         ]
     finally:
         daemon.stop()

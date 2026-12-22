@@ -688,6 +688,9 @@ def test_registry_and_factory(tmp_path):
         sink="anchor",
         sinks={
             "anchor": {
+                "type": "anchor",
+                "label": "Anchor",
+                "enabled": True,
                 "base_url": BASE,
                 "token_file": str(tmp_path / "missing.token"),
                 "tag": "voice",

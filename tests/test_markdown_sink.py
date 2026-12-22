@@ -77,13 +77,52 @@ def test_separate_files_per_day(tmp_path):
     assert "day two" not in (tmp_path / "2026-12-22.md").read_text(encoding="utf-8")
 
 
-def test_default_dir_is_expanded_without_touching_disk():
+def test_markdown_sink_default_dir():
     sink = MarkdownSink({})
     assert sink.dir == Path("~/notes/daily").expanduser()
 
 
 def test_factory_creates_markdown_sink(tmp_path):
-    cfg = Config(sink="markdown", sinks={"markdown": {"dir": str(tmp_path / "notes")}})
+    cfg = Config(
+        sink="markdown",
+        sinks={
+            "markdown": {
+                "type": "markdown",
+                "label": "Markdown folder",
+                "enabled": True,
+                "dir": str(tmp_path / "notes"),
+            }
+        },
+    )
     sink = create_sink(cfg)
     assert isinstance(sink, MarkdownSink)
     assert sink.dir == tmp_path / "notes"
+
+
+def test_two_markdown_instances_write_to_their_own_dirs(tmp_path):
+    cfg = Config(
+        sink="md1",
+        sinks={
+            "md1": {
+                "type": "markdown",
+                "label": "Work",
+                "enabled": True,
+                "dir": str(tmp_path / "work"),
+            },
+            "md2": {
+                "type": "markdown",
+                "label": "Home",
+                "enabled": True,
+                "dir": str(tmp_path / "home"),
+            },
+        },
+    )
+    a = create_sink(cfg, "md1")
+    b = create_sink(cfg, "md2")
+    note = make_note("shared", 22, 32)
+    a.add_note(note)
+    b.add_note(note)
+    assert (tmp_path / "work" / "2026-12-22.md").is_file()
+    assert (tmp_path / "home" / "2026-12-22.md").is_file()
+    assert "shared" in (tmp_path / "work" / "2026-12-22.md").read_text()
+    assert "shared" in (tmp_path / "home" / "2026-12-22.md").read_text()

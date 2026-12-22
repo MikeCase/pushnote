@@ -1,7 +1,8 @@
-"""Configuration loading/writing from ~/.config/pushnote/config.toml."""
+"""Configuration loading/writing (schema v2: sink instances with types)."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import math
 import os
@@ -18,7 +19,8 @@ from . import paths
 
 DEFAULT_MARKDOWN_DIR = "~/notes/daily"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
-DEFAULT_ENABLED_SINKS = ["anchor", "markdown", "notecraft"]
+DEFAULT_SINK_ID = "notecraft"
+DEFAULT_ANCHOR_URL = "http://localhost:3240"
 
 PREVIEW_MODES = ["overlay", "auto", "kdialog", "none"]
 STT_DEVICES = ["cuda", "cpu"]
@@ -26,6 +28,15 @@ STT_COMPUTE_TYPES = ["float16", "int8_float16", "int8", "float32"]
 STT_MODELS = ["large-v3-turbo", "distil-large-v3", "medium", "small"]
 
 _LANGUAGE_RE = re.compile(r"^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{2,8})*$")
+_SINK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+_DEFAULT_INSTANCE_LABELS = {
+    "markdown": "Markdown folder",
+    "notecraft": "Notecraft",
+    "anchor": "Anchor",
+    "command": "Command",
+    "webhook": "Webhook",
+}
 
 
 class ConfigError(Exception):
@@ -66,13 +77,7 @@ class OutboxConfig:
 
 
 def _default_sinks() -> dict[str, dict]:
-    """Built-in sink config blocks with their constructor defaults."""
-    from .sinks.anchor import (
-        DEFAULT_BASE_URL,
-        DEFAULT_TAG,
-        DEFAULT_TIMEOUT_S,
-        DEFAULT_TOKEN_FILE,
-    )
+    from .sinks.anchor import DEFAULT_TAG, DEFAULT_TOKEN_FILE
     from .sinks.notecraft import (
         DEFAULT_NOTEBOOK,
         DEFAULT_PAGE_FORMAT,
@@ -80,39 +85,42 @@ def _default_sinks() -> dict[str, dict]:
     )
 
     return {
-        "markdown": {"dir": DEFAULT_MARKDOWN_DIR},
         "notecraft": {
+            "type": "notecraft",
+            "label": "Notecraft",
+            "enabled": True,
             "notebook": DEFAULT_NOTEBOOK,
             "section": DEFAULT_SECTION,
             "notebooks": "",
             "page_format": DEFAULT_PAGE_FORMAT,
         },
         "anchor": {
-            "base_url": DEFAULT_BASE_URL,
+            "type": "anchor",
+            "label": "Anchor",
+            "enabled": True,
+            "base_url": DEFAULT_ANCHOR_URL,
             "token_file": DEFAULT_TOKEN_FILE,
             "tag": DEFAULT_TAG,
-            "timeout_s": DEFAULT_TIMEOUT_S,
+            "timeout_s": 10.0,
+        },
+        "markdown": {
+            "type": "markdown",
+            "label": "Markdown folder",
+            "enabled": True,
+            "dir": DEFAULT_MARKDOWN_DIR,
         },
     }
 
 
 @dataclass
 class Config:
-    sink: str = "markdown"
-    enabled_sinks: list[str] = field(
-        default_factory=lambda: list(DEFAULT_ENABLED_SINKS)
-    )
+    sink: str = DEFAULT_SINK_ID
     audio: AudioConfig = field(default_factory=AudioConfig)
     stt: STTConfig = field(default_factory=STTConfig)
     preview: PreviewConfig = field(default_factory=PreviewConfig)
     outbox: OutboxConfig = field(default_factory=OutboxConfig)
     sinks: dict[str, dict] = field(default_factory=_default_sinks)
     path: Path | None = None
-
-    def __post_init__(self) -> None:
-        # Keep the configured sink usable even for direct Config() construction.
-        if self.sink and self.sink not in self.enabled_sinks:
-            self.enabled_sinks = [*self.enabled_sinks, self.sink]
 
 
 def _apply_section(target: object, block: object, section_name: str) -> None:
@@ -150,190 +158,16 @@ def _apply_section(target: object, block: object, section_name: str) -> None:
         setattr(target, f.name, value)
 
 
-def _known_sink_names() -> list[str]:
-    names: list[str] = []
-    try:
-        from .sinks import available_sinks
+def _sink_type_specs() -> dict[str, dict]:
+    from .sinks import sink_types
 
-        names = list(available_sinks())
-    except Exception:  # noqa: BLE001
-        names = []
-    for name in DEFAULT_ENABLED_SINKS:
-        if name not in names:
-            names.append(name)
-    return sorted(set(names))
+    return {spec["id"]: spec for spec in sink_types()}
 
 
-def _parse_enabled_sinks(raw_value: object, sink: str) -> list[str]:
-    if raw_value is None:
-        ordered = list(DEFAULT_ENABLED_SINKS)
-    else:
-        if not isinstance(raw_value, list):
-            raise ConfigError("enabled_sinks: must be a list of sink names")
-        known = set(_known_sink_names())
-        ordered = []
-        for item in raw_value:
-            if not isinstance(item, str) or not item.strip():
-                raise ConfigError(
-                    "enabled_sinks: every entry must be a non-empty sink name"
-                )
-            name = item.strip()
-            if name not in known:
-                raise ConfigError(
-                    f"enabled_sinks: unknown sink {name!r} "
-                    f"(available: {', '.join(sorted(known))})"
-                )
-            if name not in ordered:
-                ordered.append(name)
-        if not ordered:
-            raise ConfigError("enabled_sinks: must contain at least one sink")
-    if sink and sink not in ordered:
-        ordered.append(sink)
-    return ordered
-
-
-def load_config(path: Path | str | None = None) -> Config:
-    """Load config from ``path`` (or the configured default location).
-
-    Missing file -> defaults. Parse/validation errors raise ConfigError.
-    """
-    cfg_path = Path(path).expanduser() if path is not None else paths.config_path()
-    cfg = Config(path=cfg_path)
-    if not cfg_path.is_file():
-        return cfg
-
-    try:
-        with cfg_path.open("rb") as fh:
-            raw = tomllib.load(fh)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise ConfigError(f"cannot read config {cfg_path}: {exc}") from exc
-
-    sink = raw.get("sink")
-    if isinstance(sink, str) and sink.strip():
-        cfg.sink = sink.strip()
-
-    _apply_section(cfg.audio, raw.get("audio"), "audio")
-    _apply_section(cfg.stt, raw.get("stt"), "stt")
-    _apply_section(cfg.preview, raw.get("preview"), "preview")
-    _apply_section(cfg.outbox, raw.get("outbox"), "outbox")
-    if cfg.outbox.poll_seconds <= 0:
-        raise ConfigError("[outbox] poll_seconds must be > 0")
-    if not cfg.outbox.backoff_s or any(
-        float(item) < 0 for item in cfg.outbox.backoff_s
-    ):
-        raise ConfigError(
-            "[outbox] backoff_s must be a non-empty list of non-negative seconds"
-        )
-
-    sinks_raw = raw.get("sinks")
-    if sinks_raw is not None:
-        if not isinstance(sinks_raw, dict):
-            raise ConfigError("[sinks] must be a table")
-        for name, block in sinks_raw.items():
-            if not isinstance(block, dict):
-                raise ConfigError(f"[sinks.{name}] must be a table")
-            merged = dict(cfg.sinks.get(str(name), {}))
-            merged.update(block)
-            cfg.sinks[str(name)] = merged
-
-    cfg.enabled_sinks = _parse_enabled_sinks(
-        raw.get("enabled_sinks") if "enabled_sinks" in raw else None,
-        cfg.sink,
-    )
-    return cfg
-
-
-# ---------------------------------------------------------------------------
-# JSON / TOML serialization
-# ---------------------------------------------------------------------------
-
-
-def config_to_dict(cfg: Config) -> dict:
-    """Effective config as the JSON shape exposed to the settings UI."""
-    defaults = _default_sinks()
-    sinks_out: dict[str, dict] = {}
-    for name, dblock in defaults.items():
-        src = cfg.sinks.get(name) or {}
-        block: dict = {}
-        for key, default in dblock.items():
-            value = src.get(key, default)
-            if name == "anchor" and key == "timeout_s":
-                try:
-                    value = float(value)
-                except (TypeError, ValueError):
-                    pass
-            block[key] = value
-        sinks_out[name] = block
-    for name, block in cfg.sinks.items():
-        if name not in sinks_out and isinstance(block, dict):
-            sinks_out[name] = dict(block)
-    return {
-        "sink": cfg.sink,
-        "enabled_sinks": list(cfg.enabled_sinks),
-        "audio": {
-            "source": cfg.audio.source,
-            "speech_threshold": cfg.audio.speech_threshold,
-            "silence_hold_ms": cfg.audio.silence_hold_ms,
-            "max_seconds": cfg.audio.max_seconds,
-            "keep_audio": cfg.audio.keep_audio,
-            "startup_skip_s": cfg.audio.startup_skip_s,
-        },
-        "stt": {
-            "model": cfg.stt.model,
-            "device": cfg.stt.device,
-            "compute_type": cfg.stt.compute_type,
-            "language": cfg.stt.language,
-        },
-        "preview": {
-            "mode": cfg.preview.mode,
-            "timeout_s": cfg.preview.timeout_s,
-            "overlay_bin": cfg.preview.overlay_bin,
-        },
-        "outbox": {
-            "poll_seconds": cfg.outbox.poll_seconds,
-            "backoff_s": list(cfg.outbox.backoff_s),
-        },
-        "sinks": sinks_out,
-    }
-
-
-def config_to_toml(cfg: Config) -> str:
-    return tomli_w.dumps(config_to_dict(cfg))
-
-
-def save_config(cfg: Config, path: Path | str | None = None) -> Path:
-    """Write the full schema atomically to the resolved config path."""
-    if path is not None:
-        target = Path(path).expanduser()
-    else:
-        target = Path(cfg.path).expanduser() if cfg.path else paths.config_path()
-    text = config_to_toml(cfg)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=target.name + ".", suffix=".tmp", dir=str(target.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        try:
-            os.chmod(tmp_name, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp_name, target)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-    return target
-
-
-# ---------------------------------------------------------------------------
-# strict validation for config.set
-# ---------------------------------------------------------------------------
+def _default_instance_label(type_id: str, spec: dict) -> str:
+    if type_id in _DEFAULT_INSTANCE_LABELS:
+        return _DEFAULT_INSTANCE_LABELS[type_id]
+    return str(spec.get("label") or type_id)
 
 
 def _fail(path: str, message: str) -> None:
@@ -410,42 +244,364 @@ def _section(raw: dict, key: str) -> dict:
     return value
 
 
+# ---------------------------------------------------------------------------
+# instance normalization (shared by load, validate, config_to_dict)
+# ---------------------------------------------------------------------------
+
+
+def _normalize_field(
+    field_spec: dict, value: object, path: str, *, strict: bool
+) -> object:
+    kind = field_spec.get("type", "text")
+    required = bool(field_spec.get("required", False))
+    if kind == "text":
+        if not isinstance(value, str):
+            if strict:
+                _fail(path, "must be a string")
+            value = "" if value is None else str(value)
+        if required and not value.strip():
+            _fail(path, "is required")
+        if field_spec.get("key") == "base_url":
+            value = value.strip().rstrip("/")
+        return value
+    if kind == "number":
+        if isinstance(value, bool):
+            _fail(path, "must be a number")
+        if isinstance(value, (int, float)):
+            number = float(value)
+        else:
+            try:
+                number = float(str(value).strip())
+            except (TypeError, ValueError):
+                _fail(path, "must be a number")
+        if not math.isfinite(number):
+            _fail(path, "must be a finite number")
+        if field_spec.get("key") == "timeout_s" and number <= 0:
+            _fail(path, "must be > 0")
+        return number
+    if kind == "bool":
+        if not isinstance(value, bool):
+            _fail(path, "must be true or false")
+        return value
+    if kind == "choice":
+        options = field_spec.get("options") or []
+        values = [opt.get("value") for opt in options if isinstance(opt, dict)]
+        if not isinstance(value, str):
+            if strict:
+                _fail(path, "must be a string")
+            value = "" if value is None else str(value)
+        if required and not value.strip() and "" not in values:
+            _fail(path, "is required")
+        if values and value not in values:
+            _fail(
+                path,
+                "must be one of: " + ", ".join(repr(v) for v in values),
+            )
+        return value
+    if strict:
+        _fail(path, f"unknown field type {kind!r}")
+    return value
+
+
+def _normalize_instance(
+    instance_id: str,
+    block: dict,
+    specs: dict[str, dict],
+    *,
+    strict: bool,
+    require_meta: bool = False,
+) -> dict:
+    if not isinstance(block, dict):
+        _fail(f"sinks.{instance_id}", "must be an object")
+    if strict and not _SINK_ID_RE.match(instance_id):
+        _fail(
+            "sinks",
+            f"invalid instance id {instance_id!r} "
+            "(use lowercase letters, digits, '_' and '-')",
+        )
+    if strict and "type" not in block:
+        _fail(f"sinks.{instance_id}.type", "is required")
+    if "type" in block:
+        type_id = _v_str(block["type"], f"sinks.{instance_id}.type").strip()
+    elif instance_id in specs:
+        type_id = instance_id
+    else:
+        _fail(
+            f"sinks.{instance_id}.type",
+            f"is required (unknown sink type {instance_id!r})",
+        )
+    spec = specs.get(type_id)
+    if spec is None:
+        _fail(
+            f"sinks.{instance_id}.type",
+            f"unknown sink type {type_id!r} "
+            f"(available: {', '.join(sorted(specs)) or '(none)'})",
+        )
+    if require_meta and "label" not in block:
+        _fail(f"sinks.{instance_id}.label", "is required")
+    if require_meta and "enabled" not in block:
+        _fail(f"sinks.{instance_id}.enabled", "is required")
+    label_raw = block.get("label")
+    if label_raw is None:
+        label = _default_instance_label(type_id, spec)
+    else:
+        label = _v_str(label_raw, f"sinks.{instance_id}.label")
+    enabled_raw = block.get("enabled", True)
+    enabled = _v_bool(enabled_raw, f"sinks.{instance_id}.enabled")
+
+    fields = spec.get("fields", [])
+    field_keys = [field_spec["key"] for field_spec in fields]
+    if strict:
+        for key in block:
+            if key in ("type", "label", "enabled"):
+                continue
+            if key not in field_keys:
+                _fail(f"sinks.{instance_id}.{key}", "unknown field")
+    out: dict = {"type": type_id, "label": label, "enabled": enabled}
+    for field_spec in fields:
+        key = field_spec["key"]
+        if key in block:
+            value = block[key]
+        else:
+            value = copy.deepcopy(field_spec.get("default"))
+        out[key] = _normalize_field(
+            field_spec, value, f"sinks.{instance_id}.{key}", strict=strict
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# loading (lenient; migrates old-format configs)
+# ---------------------------------------------------------------------------
+
+
+def load_config(path: Path | str | None = None) -> Config:
+    """Load config from ``path`` (or the configured default location).
+
+    Missing file -> defaults. Old-format sink blocks (no ``type`` / top-level
+    ``enabled_sinks``) are migrated into instances. Parse/validation errors
+    raise ConfigError.
+    """
+    cfg_path = Path(path).expanduser() if path is not None else paths.config_path()
+    cfg = Config(path=cfg_path)
+    if not cfg_path.is_file():
+        return cfg
+
+    try:
+        with cfg_path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"cannot read config {cfg_path}: {exc}") from exc
+
+    sink = raw.get("sink")
+    if isinstance(sink, str) and sink.strip():
+        cfg.sink = sink.strip()
+
+    _apply_section(cfg.audio, raw.get("audio"), "audio")
+    _apply_section(cfg.stt, raw.get("stt"), "stt")
+    _apply_section(cfg.preview, raw.get("preview"), "preview")
+    _apply_section(cfg.outbox, raw.get("outbox"), "outbox")
+    if cfg.outbox.poll_seconds <= 0:
+        raise ConfigError("[outbox] poll_seconds must be > 0")
+    if not cfg.outbox.backoff_s or any(
+        float(item) < 0 for item in cfg.outbox.backoff_s
+    ):
+        raise ConfigError(
+            "[outbox] backoff_s must be a non-empty list of non-negative seconds"
+        )
+
+    specs = _sink_type_specs()
+    old_enabled: list[str] | None = None
+    if "enabled_sinks" in raw:
+        raw_enabled = raw["enabled_sinks"]
+        if not isinstance(raw_enabled, list):
+            raise ConfigError("enabled_sinks: must be a list of sink names")
+        old_enabled = []
+        for item in raw_enabled:
+            if not isinstance(item, str) or not item.strip():
+                raise ConfigError(
+                    "enabled_sinks: every entry must be a non-empty sink name"
+                )
+            name = item.strip()
+            if name not in old_enabled:
+                old_enabled.append(name)
+
+    sinks_raw = raw.get("sinks")
+    if sinks_raw is not None and not isinstance(sinks_raw, dict):
+        raise ConfigError("[sinks] must be a table")
+    if sinks_raw is None or not sinks_raw:
+        instances = copy.deepcopy(_default_sinks())
+    else:
+        old_style = "enabled_sinks" in raw or any(
+            isinstance(block, dict) and "type" not in block
+            for block in sinks_raw.values()
+        )
+        instances = copy.deepcopy(_default_sinks()) if old_style else {}
+        for raw_id, block in sinks_raw.items():
+            iid = str(raw_id)
+            if not isinstance(block, dict):
+                raise ConfigError(f"[sinks.{iid}] must be a table")
+            merged = dict(instances.get(iid, {}))
+            if old_style and iid in instances:
+                merged.update(block)
+                merged["type"] = merged.get("type") or iid
+                merged.setdefault(
+                    "label",
+                    _default_instance_label(
+                        merged.get("type", iid), specs.get(merged.get("type", iid), {})
+                    ),
+                )
+            else:
+                merged = dict(block)
+            instances[iid] = _normalize_instance(iid, merged, specs, strict=False)
+        if old_style and old_enabled is not None:
+            for iid, block in instances.items():
+                block["enabled"] = iid in old_enabled
+            if sink in instances:
+                instances[sink]["enabled"] = True
+
+    if not instances:
+        raise ConfigError("sinks: must contain at least one sink instance")
+    if sink not in instances:
+        enabled_ids = [iid for iid, block in instances.items() if block.get("enabled")]
+        sink = enabled_ids[0] if enabled_ids else next(iter(instances))
+    if not instances[sink].get("enabled"):
+        enabled_ids = [iid for iid, block in instances.items() if block.get("enabled")]
+        if enabled_ids:
+            sink = enabled_ids[0]
+        else:
+            instances[sink]["enabled"] = True
+    cfg.sink = sink
+    cfg.sinks = instances
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# JSON / TOML serialization
+# ---------------------------------------------------------------------------
+
+
+def config_to_dict(cfg: Config) -> dict:
+    """Effective config in the schema-v2 JSON shape."""
+    specs = _sink_type_specs()
+    sinks_out: dict[str, dict] = {}
+    for iid, block in cfg.sinks.items():
+        if not isinstance(block, dict):
+            continue
+        type_id = str(block.get("type") or iid)
+        spec = specs.get(type_id)
+        label = block.get("label")
+        if label is None:
+            label = (
+                _default_instance_label(type_id, spec) if spec is not None else type_id
+            )
+        enabled = bool(block.get("enabled", True))
+        out: dict = {"type": type_id, "label": str(label), "enabled": enabled}
+        if spec is not None:
+            for field_spec in spec.get("fields", []):
+                key = field_spec["key"]
+                value = block.get(key, copy.deepcopy(field_spec.get("default")))
+                if field_spec.get("type") == "number":
+                    try:
+                        value = float(value)
+                    except (TypeError, ValueError):
+                        pass
+                out[key] = value
+        else:
+            for key, value in block.items():
+                if key not in ("type", "label", "enabled"):
+                    out[key] = value
+        sinks_out[str(iid)] = out
+    return {
+        "sink": cfg.sink,
+        "audio": {
+            "source": cfg.audio.source,
+            "speech_threshold": cfg.audio.speech_threshold,
+            "silence_hold_ms": cfg.audio.silence_hold_ms,
+            "max_seconds": cfg.audio.max_seconds,
+            "keep_audio": cfg.audio.keep_audio,
+            "startup_skip_s": cfg.audio.startup_skip_s,
+        },
+        "stt": {
+            "model": cfg.stt.model,
+            "device": cfg.stt.device,
+            "compute_type": cfg.stt.compute_type,
+            "language": cfg.stt.language,
+        },
+        "preview": {
+            "mode": cfg.preview.mode,
+            "timeout_s": cfg.preview.timeout_s,
+            "overlay_bin": cfg.preview.overlay_bin,
+        },
+        "outbox": {
+            "poll_seconds": cfg.outbox.poll_seconds,
+            "backoff_s": list(cfg.outbox.backoff_s),
+        },
+        "sinks": sinks_out,
+    }
+
+
+def config_to_toml(cfg: Config) -> str:
+    return tomli_w.dumps(config_to_dict(cfg))
+
+
+def save_config(cfg: Config, path: Path | str | None = None) -> Path:
+    """Write the full schema-v2 config atomically to the resolved path."""
+    if path is not None:
+        target = Path(path).expanduser()
+    else:
+        target = Path(cfg.path).expanduser() if cfg.path else paths.config_path()
+    text = config_to_toml(cfg)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=target.name + ".", suffix=".tmp", dir=str(target.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        try:
+            os.chmod(tmp_name, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return target
+
+
+# ---------------------------------------------------------------------------
+# strict validation for config.set
+# ---------------------------------------------------------------------------
+
+_TOP_LEVEL_KEYS = ("sink", "audio", "stt", "preview", "outbox", "sinks")
+
+
 def validate_config_dict(raw: object, path: Path | None = None) -> Config:
-    """Strictly validate a full config JSON object and return a Config."""
+    """Strictly validate a full schema-v2 config JSON object."""
     if not isinstance(raw, dict):
         raise ConfigError("config: must be an object")
-    known = _known_sink_names()
-    known_set = set(known)
+    for key in raw:
+        if key not in _TOP_LEVEL_KEYS:
+            if key == "enabled_sinks":
+                _fail(
+                    "enabled_sinks",
+                    "is not part of the schema; use per-sink 'enabled'",
+                )
+            _fail(str(key), "unknown config key")
+    for key in _TOP_LEVEL_KEYS:
+        if key not in raw:
+            _fail(key, "is required")
 
-    sink_raw = raw.get("sink", "markdown")
-    sink = _v_str(sink_raw, "sink").strip()
-    if sink not in known_set:
-        _fail(
-            "sink",
-            f"unknown sink {sink!r} (available: {', '.join(known)})",
-        )
-
-    if "enabled_sinks" in raw:
-        items = _v_list(raw["enabled_sinks"], "enabled_sinks")
-        enabled: list[str] = []
-        for item in items:
-            name = _v_str(item, "enabled_sinks").strip()
-            if name not in known_set:
-                _fail("enabled_sinks", f"unknown sink {name!r}")
-            if name not in enabled:
-                enabled.append(name)
-        if not enabled:
-            _fail("enabled_sinks", "must contain at least one sink")
-    else:
-        enabled = list(DEFAULT_ENABLED_SINKS)
-    if sink not in enabled:
-        _fail(
-            "enabled_sinks",
-            f"default sink {sink!r} must be one of the enabled sinks",
-        )
+    sink = _v_str(raw["sink"], "sink").strip()
+    defaults = Config()
 
     audio_raw = _section(raw, "audio")
-    defaults = Config()
     audio = AudioConfig(
         source=_v_str(
             audio_raw.get("source", defaults.audio.source),
@@ -536,89 +692,37 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
     ]
     outbox = OutboxConfig(poll_seconds=poll_seconds, backoff_s=backoff)
 
-    sinks_raw = raw.get("sinks", {})
-    if sinks_raw is None:
-        sinks_raw = {}
+    sinks_raw = raw["sinks"]
     if not isinstance(sinks_raw, dict):
         _fail("sinks", "must be an object")
-    default_sinks = _default_sinks()
+    if not sinks_raw:
+        _fail("sinks", "must contain at least one sink instance")
+    specs = _sink_type_specs()
     sinks: dict[str, dict] = {}
-
-    md_raw = sinks_raw.get("markdown", {})
-    if not isinstance(md_raw, dict):
-        _fail("sinks.markdown", "must be an object")
-    sinks["markdown"] = {
-        "dir": _v_str(
-            md_raw.get("dir", default_sinks["markdown"]["dir"]),
-            "sinks.markdown.dir",
-        )
-    }
-
-    nc_raw = sinks_raw.get("notecraft", {})
-    if not isinstance(nc_raw, dict):
-        _fail("sinks.notecraft", "must be an object")
-    page_format = _v_str(
-        nc_raw.get("page_format", default_sinks["notecraft"]["page_format"]),
-        "sinks.notecraft.page_format",
-        allow_empty=True,
-    ).strip()
-    if page_format not in ("", "cmgfm", "html"):
-        _fail("sinks.notecraft.page_format", 'must be "cmgfm", "html", or ""')
-    sinks["notecraft"] = {
-        "notebook": _v_str(
-            nc_raw.get("notebook", default_sinks["notecraft"]["notebook"]),
-            "sinks.notecraft.notebook",
-        ),
-        "section": _v_str(
-            nc_raw.get("section", default_sinks["notecraft"]["section"]),
-            "sinks.notecraft.section",
-        ),
-        "notebooks": _v_str(
-            nc_raw.get("notebooks", default_sinks["notecraft"]["notebooks"]),
-            "sinks.notecraft.notebooks",
-            allow_empty=True,
-        ),
-        "page_format": page_format,
-    }
-
-    an_raw = sinks_raw.get("anchor", {})
-    if not isinstance(an_raw, dict):
-        _fail("sinks.anchor", "must be an object")
-    base_url = _v_str(
-        an_raw.get("base_url", default_sinks["anchor"]["base_url"]),
-        "sinks.anchor.base_url",
-    ).strip()
-    parsed_url = urlsplit(base_url)
-    if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
-        _fail("sinks.anchor.base_url", "must be an http(s) URL")
-    sinks["anchor"] = {
-        "base_url": base_url.rstrip("/"),
-        "token_file": _v_str(
-            an_raw.get("token_file", default_sinks["anchor"]["token_file"]),
-            "sinks.anchor.token_file",
-        ),
-        "tag": _v_str(
-            an_raw.get("tag", default_sinks["anchor"]["tag"]),
-            "sinks.anchor.tag",
-            allow_empty=True,
-        ),
-        "timeout_s": _v_float(
-            an_raw.get("timeout_s", default_sinks["anchor"]["timeout_s"]),
-            "sinks.anchor.timeout_s",
-            exclusive_min=0.0,
-        ),
-    }
-
-    for name, block in sinks_raw.items():
-        if name in sinks:
-            continue
+    for raw_id, block in sinks_raw.items():
+        iid = str(raw_id)
+        if not _SINK_ID_RE.match(iid):
+            _fail(
+                "sinks",
+                f"invalid instance id {raw_id!r} "
+                "(use lowercase letters, digits, '_' and '-')",
+            )
         if not isinstance(block, dict):
-            _fail(f"sinks.{name}", "must be an object")
-        sinks[str(name)] = dict(block)
+            _fail(f"sinks.{iid}", "must be an object")
+        sinks[iid] = _normalize_instance(
+            iid, block, specs, strict=True, require_meta=True
+        )
+
+    enabled_ids = [iid for iid, block in sinks.items() if block["enabled"]]
+    if not enabled_ids:
+        _fail("sinks", "at least one sink must be enabled")
+    if sink not in sinks:
+        _fail("sink", f"unknown sink instance {sink!r}")
+    if not sinks[sink]["enabled"]:
+        _fail("sink", f"default sink {sink!r} is not enabled")
 
     return Config(
         sink=sink,
-        enabled_sinks=enabled,
         audio=audio,
         stt=stt,
         preview=preview,
