@@ -14,7 +14,7 @@ description: |
   Markdown/Obsidian folders, command, webhook).
 vendor: Pushnote
 homepage: "https://github.com/MikeCase/pushnote"
-license: "See repository"
+license: "MIT"
 depends:
   - python3.12
   - pipewire-bin

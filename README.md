@@ -399,7 +399,7 @@ Source: GitHub Actions**. The site deploys to
 ## Development
 
 ```sh
-.venv/bin/pytest -q                                  # 269 tests
+.venv/bin/pytest -q                                  # 335 tests
 cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
 ```
 
@@ -410,6 +410,12 @@ cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
   `pushnote-tray` (tray, settings window, recording pill); see
   `overlay/README.md` and `overlay/TRAY.md`.
 - `spikes/` — M0 STT spike and M3 Anchor smoke script.
+- `browser-extension/` — companion extension that reports the active tab URL.
 - `docs/plugins.md` — guide to writing a sink plugin.
 - `examples/plugins/` — working example plugin.
+- `site/` — the landing page (GitHub Pages via `.github/workflows/pages.yml`).
 - `DESIGN.md` — design doc, decisions and protocol notes.
+
+## License
+
+[MIT](LICENSE) © Mike Case.
