@@ -1,0 +1,181 @@
+name: Release (Forgejo)
+
+# Forgejo Actions twin of .github/workflows/release.yml.
+# - runs-on matches the runner label configured on forge.example.org
+#   (self-hosted runner declares `linux:docker://ghcr.io/catthehacker/ubuntu:act-22.04`)
+# - publishes to the same repo's Releases via the automatic Forgejo token.
+# Adjust `runs-on` to your runner's label on another Forgejo instance.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0). Defaults to v<pyproject version>."
+        required: false
+        type: string
+
+jobs:
+  release:
+    runs-on: linux
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@v4
+
+      - name: Install toolchain (uv, Python 3.12, Rust 1.99.1, nFPM)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+          fi
+          uv python install 3.12
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.1
+          fi
+          . "$HOME/.cargo/env"
+          rustc --version
+          cargo --version
+          if ! command -v nfpm >/dev/null 2>&1; then
+            curl -fsSL -o /tmp/nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/nfpm_2.48.0_Linux_x86_64.tar.gz"
+            tar -xzf /tmp/nfpm.tar.gz -C "$HOME/.local/bin" nfpm
+            chmod +x "$HOME/.local/bin/nfpm"
+          fi
+          nfpm --version
+
+      - name: Build Python wheel
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          uv build --wheel --out-dir dist
+
+      - name: Build overlay and tray
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          cd overlay
+          cargo build --release
+
+      - name: Assemble release tarball
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\([0-9][^"]*\)"/\1/p' pyproject.toml | head -n 1)
+          echo "version=$VERSION"
+          STAGE=$(mktemp -d)
+          mkdir -p "$STAGE/bin" "$STAGE/scripts" "$STAGE/packaging"
+          install -m 755 overlay/target/release/pushnote-overlay "$STAGE/bin/pushnote-overlay"
+          install -m 755 overlay/target/release/pushnote-tray "$STAGE/bin/pushnote-tray"
+          cp dist/pushnote-"${VERSION}"-*.whl "$STAGE/"
+          install -m 755 scripts/install.sh "$STAGE/scripts/install.sh"
+          install -m 644 packaging/pushnote.service "$STAGE/packaging/pushnote.service"
+          install -m 644 packaging/pushnote-tray.service "$STAGE/packaging/pushnote-tray.service"
+          install -m 644 overlay/packaging/pushnote.desktop "$STAGE/packaging/pushnote.desktop"
+          mkdir -p "$STAGE/packaging/icons"
+          cp -a overlay/packaging/icons/hicolor "$STAGE/packaging/icons/hicolor"
+          (
+            cd "$STAGE"
+            sha256sum bin/pushnote-overlay bin/pushnote-tray pushnote-"${VERSION}"-*.whl > SHA256SUMS
+          )
+          tar -C "$STAGE" -czf dist/pushnote-linux-x86_64.tar.gz .
+          rm -rf "$STAGE"
+          ls -lh dist/pushnote-linux-x86_64.tar.gz
+
+      - name: Build .deb
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          PUSHNOTE_PREBUILT_DIR="$PWD/overlay/target/release" scripts/build-deb.sh
+
+      - name: Create SHA256SUMS for release assets
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum pushnote-linux-x86_64.tar.gz pushnote_*_amd64.deb > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish Forgejo release
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          SERVER="${FORGEJO_SERVER_URL:-${GITHUB_SERVER_URL:-}}"
+          REPO="${FORGEJO_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+          REF="${FORGEJO_REF:-${GITHUB_REF:-}}"
+          TOKEN="${FORGEJO_TOKEN:-${GITHUB_TOKEN:-}}"
+          if [ -z "$SERVER" ] || [ -z "$REPO" ]; then
+            echo "missing server/repo environment (FORGEJO_SERVER_URL/FORGEJO_REPOSITORY)" >&2
+            exit 1
+          fi
+          if [ -z "$TOKEN" ]; then
+            echo "missing automatic token (FORGEJO_TOKEN)" >&2
+            exit 1
+          fi
+          if [ -n "${INPUT_TAG:-}" ]; then
+            TAG="$INPUT_TAG"
+          elif [ "${REF#refs/tags/}" != "$REF" ]; then
+            TAG="${REF#refs/tags/}"
+          else
+            VERSION=$(sed -n 's/^version = "\([0-9][^"]*\)"/\1/p' pyproject.toml | head -n 1)
+            TAG="v$VERSION"
+          fi
+          echo "publishing $TAG to $SERVER/$REPO"
+          API="$SERVER/api/v1/repos/$REPO"
+          AUTH=(-H "Authorization: token $TOKEN")
+
+          code=$(curl -sS -o /tmp/release.json -w '%{http_code}' "${AUTH[@]}" "$API/releases/tags/$TAG")
+          if [ "$code" = "200" ]; then
+            ID=$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')
+            echo "found existing release id=$ID"
+          else
+            BODY=$(python3 - "$TAG" <<'PY'
+          import json, sys
+          tag = sys.argv[1]
+          print(json.dumps({
+              "tag_name": tag,
+              "name": f"Pushnote {tag}",
+              "body": f"Pushnote {tag}",
+              "draft": False,
+              "prerelease": False,
+          }))
+          PY
+          )
+            code=$(curl -sS -o /tmp/release.json -w '%{http_code}' -X POST "${AUTH[@]}" \
+              -H "Content-Type: application/json" -d "$BODY" "$API/releases")
+            if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+              echo "create release failed ($code): $(cat /tmp/release.json)" >&2
+              exit 1
+            fi
+            ID=$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')
+            echo "created release id=$ID"
+          fi
+
+          curl -sS "${AUTH[@]}" "$API/releases/$ID/assets" -o /tmp/assets.json || echo '[]' > /tmp/assets.json
+          for f in dist/pushnote-linux-x86_64.tar.gz dist/pushnote_*_amd64.deb dist/SHA256SUMS; do
+            [ -f "$f" ] || continue
+            name=$(basename "$f")
+            aid=$(python3 - "$name" <<'PY'
+          import json, sys
+          name = sys.argv[1]
+          try:
+              items = json.load(open("/tmp/assets.json"))
+          except Exception:
+              items = []
+          for item in items:
+              if item.get("name") == name:
+                  print(item.get("id"))
+                  break
+          PY
+          )
+            if [ -n "$aid" ]; then
+              curl -sS -X DELETE "${AUTH[@]}" "$API/releases/$ID/assets/$aid" >/dev/null || true
+            fi
+            code=$(curl -sS -o /tmp/upload.out -w '%{http_code}' -X POST "${AUTH[@]}" \
+              -F "attachment=@$f" "$API/releases/$ID/assets?name=$name")
+            if [ "$code" != "201" ] && [ "$code" != "200" ]; then
+              echo "upload $name failed ($code): $(cat /tmp/upload.out)" >&2
+              exit 1
+            fi
+            echo "uploaded $name"
+          done
+          echo "release: $SERVER/$REPO/releases/tag/$TAG"

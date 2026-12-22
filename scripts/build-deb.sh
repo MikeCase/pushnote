@@ -29,12 +29,7 @@ EOF
     exit 1
 fi
 
-VERSION=$(python3 - <<'PY'
-import pathlib, tomllib
-data = tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))
-print(data["project"]["version"])
-PY
-)
+VERSION=$(sed -n 's/^version = "\([0-9][^"]*\)"/\1/p' pyproject.toml | head -n 1)
 [ -n "$VERSION" ] || die "could not read project version from pyproject.toml"
 
 UV_BIN=""
