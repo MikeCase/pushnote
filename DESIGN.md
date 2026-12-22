@@ -273,31 +273,44 @@ URL. Optional later: tag captures `voice` so they're filterable.
 
 ## 8. Process and runtime layout
 
-- **Language:** Python 3.12 via `uv`. This isn't a web app — it's a local
-  daemon plus a native Qt overlay (PySide6), and Python is the shortest path to
-  all of it: `faster-whisper` is Python-native, `parec`/`xprop`/`/proc` are
-  subprocess calls, and the hotkey command is a thin CLI the KDE shortcut
-  invokes. One package, `pushnote`, exposing the daemon and a CLI.
-- **Alternatives considered:** Rust (single binary, `whisper-rs`, overlay via
-  egui or Tauri) — the only serious contender, but it adds build effort and
-  lags on STT bindings; C++/Qt — native and fast, more ceremony than this
-  needs; Go — weak native GUI story and immature Whisper bindings. If hotkey
-  startup latency ever matters, the CLI client can be swapped for a tiny Rust
-  binary without touching the daemon (IPC is a unix socket).
+- **Language:** Python 3.12 via `uv` for the daemon and CLI. This isn't a web
+  app — it's a local daemon plus a native overlay — and Python is the shortest
+  path to the parts that matter: `faster-whisper` is Python-native,
+  `parec`/`xprop`/`/proc` are subprocess calls, and the hotkey command is a
+  thin CLI the KDE shortcut invokes. One package, `pushnote`, exposing the
+  daemon and a CLI.
+- **Overlay:** a separate small Rust binary, `pushnote-overlay`, built with
+  **Rune** (`github.com/anomalyco/rune`) — Anomaly's (OpenCode's) new Rust UI
+  framework. It's the best match for this specific UI: built-in overlay API
+  (transparent, always-on-top, click-through, per-display, X11
+  override-redirect), tray via StatusNotifierItem, text editing with IME and
+  clipboard, and a CPU fallback if Vulkan isn't available. It's a dumb view:
+  the daemon sends it a preview model (transcript, context chips, destination,
+  actions) over a socket and it returns the edited text + chosen action. A
+  crash or swap of the overlay never touches recording or the outbox.
+- **Rune caveats:** v0.0.1, two months old, pre-release, not on crates.io —
+  consumed by git rev (`rune = { git = "...", rev = "..." }`), API moves under
+  you, issues-only contribution model, docs site is private (source + README
+  are the manual). Pin a rev and bump deliberately. If it gets in the way, the
+  overlay is replaceable behind the same IPC contract — **egui** is the
+  low-risk drop-in, PySide6 the fallback — without touching the daemon.
+- **Other alternatives considered:** whole-app Rust (`whisper-rs`) — more build
+  effort, STT bindings lag; C++/Qt — more ceremony than needed; Go — weak
+  native GUI story and immature Whisper bindings.
 - **Daemon:** `pushnote daemon` (systemd user service). Owns audio capture,
-  STT model, preview window, router, outbox. Listens on
+  STT model, context snapshot, router, outbox. Listens on
   `$XDG_RUNTIME_DIR/pushnote.sock`.
 - **CLI:** `pushnote toggle` (what the KDE hotkey calls), `status`,
   `last`, `retry`, `cancel`, `sinks`. Tiny; the hotkey command must return
   instantly (fire-and-forget IPC to the daemon).
 - **Hotkey:** KDE custom shortcut (System Settings → Shortcuts → Custom) bound
   to `pushnote toggle`. Avoids evdev/root and works across all apps on X11.
-  Default suggestion: `Meta+Alt+N`.
-- **Preview overlay:** small frameless always-on-top Qt window, centered near
-  the top of the active screen; no focus stealing until shown, then it takes
-  keyboard focus for editing, and returns focus to the previous window on
-  save/discard (remember the previously active X11 window id and re-activate
-  it).
+  Default suggestion: `Meta+Alt+N`. (Rune has global shortcuts too, but KDE's
+  shortcut is simpler and keeps the overlay replaceable.)
+- **Preview overlay:** frameless always-on-top window, centered near the top
+  of the active screen; no focus stealing until shown, then it takes keyboard
+  focus for editing and returns focus to the previous window on save/discard
+  (remember the previously active X11 window id and re-activate it).
 - **Config:** `~/.config/pushnote/config.toml` — audio source, STT model/
   device, context providers, preview timeout, hotkey note, per-sink blocks
   with secrets read from env/files, not inline.
