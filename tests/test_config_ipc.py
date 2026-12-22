@@ -1,0 +1,379 @@
+import json
+import threading
+import time
+
+import pytest
+
+from pushnote import __version__, ipc
+from pushnote.audio import AudioRecorder
+from pushnote.config import (
+    AudioConfig,
+    Config,
+    PreviewConfig,
+    STTConfig,
+    config_to_dict,
+    load_config,
+    save_config,
+)
+from pushnote.context import Context
+from pushnote.daemon import Daemon
+from pushnote.note import Note
+from pushnote.outbox import Outbox
+
+
+class FakeAudio:
+    def __init__(self, cfg=None):
+        self.cfg = cfg or AudioConfig()
+
+
+class FakeStt:
+    def warm(self):
+        return True
+
+
+class FakeNotifier:
+    def __init__(self):
+        self.popups = []
+
+    def popup(self, message, seconds=5, title="pushnote"):
+        self.popups.append(message)
+
+    def recording_indicator(self):
+        pass
+
+    def edit(
+        self,
+        title,
+        text,
+        prompt="",
+        cancel_event=None,
+        chips=None,
+        destination="",
+        destinations=None,
+        default_destination=None,
+    ):
+        from pushnote.notifier import PreviewResult
+
+        return PreviewResult("save", text)
+
+
+class FakeEngine:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.warmed = threading.Event()
+
+    def warm(self):
+        self.warmed.set()
+        return True
+
+
+def make_daemon(
+    tmp_path,
+    *,
+    cfg=None,
+    audio=None,
+    stt=None,
+    notifier=None,
+    stt_factory=None,
+    notifier_factory=None,
+    start=True,
+):
+    cfg = cfg or Config(path=tmp_path / "config.toml")
+    audio = audio or FakeAudio(cfg.audio)
+    stt = stt or FakeStt()
+    notifier = notifier or FakeNotifier()
+    sock = tmp_path / "run" / "pushnote.sock"
+    daemon = Daemon(
+        cfg,
+        audio=audio,
+        stt=stt,
+        notifier=notifier,
+        snapshotter=lambda: Context(),
+        socket_file=sock,
+        runtime_dir=tmp_path / "run",
+        state_dir=tmp_path / "state",
+        debounce_s=0.01,
+        stt_factory=stt_factory,
+        notifier_factory=notifier_factory,
+    )
+    if start:
+        daemon.start_background()
+    return daemon, sock
+
+
+def call(sock, cmd, **kwargs):
+    return ipc.request(cmd, socket_file=sock, timeout=3.0, **kwargs)
+
+
+def wait_for(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
+    import pushnote.daemon as daemon_mod
+
+    sources = [
+        {"id": "alsa_input.test", "label": "Test Mic"},
+        {"id": "other", "label": "Other"},
+    ]
+    monkeypatch.setattr(
+        daemon_mod, "list_audio_sources", lambda configured="": list(sources)
+    )
+    cfg = Config(
+        sink="notecraft",
+        enabled_sinks=["notecraft", "anchor"],
+        path=tmp_path / "config.toml",
+    )
+    daemon, sock = make_daemon(tmp_path, cfg=cfg)
+    try:
+        resp = call(sock, "config.get")
+        assert resp["ok"] is True
+        assert resp["config"] == config_to_dict(cfg)
+        assert resp["config"]["sink"] == "notecraft"
+        assert resp["config"]["enabled_sinks"] == ["notecraft", "anchor"]
+        meta = resp["meta"]
+        assert meta["version"] == __version__
+        assert meta["config_path"] == str(tmp_path / "config.toml")
+        assert meta["sinks"][0] == {"id": "notecraft", "label": "Notecraft"}
+        sink_ids = [item["id"] for item in meta["sinks"]]
+        assert "anchor" in sink_ids and "markdown" in sink_ids
+        assert {"id": "anchor", "label": "Anchor"} in meta["sinks"]
+        assert {"anchor", "markdown", "notecraft"} <= set(meta["available_sinks"])
+        assert meta["audio_sources"] == sources
+        assert meta["stt_models"] == [
+            "large-v3-turbo",
+            "distil-large-v3",
+            "medium",
+            "small",
+        ]
+        assert meta["stt_devices"] == ["cuda", "cpu"]
+        assert meta["stt_compute_types"] == [
+            "float16",
+            "int8_float16",
+            "int8",
+            "float32",
+        ]
+        assert meta["preview_modes"] == ["overlay", "auto", "kdialog", "none"]
+    finally:
+        daemon.stop()
+
+
+def test_config_set_persists_reloads_and_applies_live(tmp_path):
+    config_path = tmp_path / "config.toml"
+    cfg = Config(
+        sink="notecraft",
+        enabled_sinks=["notecraft", "markdown", "anchor"],
+        path=config_path,
+    )
+    old_audio = AudioRecorder(cfg.audio, tmp_path / "rec")
+    created_engines: list[FakeEngine] = []
+
+    def stt_factory(stt_cfg):
+        engine = FakeEngine(stt_cfg)
+        created_engines.append(engine)
+        return engine
+
+    daemon, sock = make_daemon(
+        tmp_path,
+        cfg=cfg,
+        audio=old_audio,
+        stt=FakeStt(),
+        stt_factory=stt_factory,
+    )
+    try:
+        old_md = daemon.router.get("markdown")
+        assert daemon._available_destinations() == [
+            ("notecraft", "Notecraft"),
+            ("markdown", "Markdown"),
+            ("anchor", "Anchor"),
+        ]
+
+        payload = config_to_dict(cfg)
+        payload["sink"] = "markdown"
+        payload["enabled_sinks"] = ["markdown", "anchor"]
+        payload["audio"] = {
+            "source": "new-source",
+            "speech_threshold": 999,
+            "silence_hold_ms": 222,
+            "max_seconds": 120,
+            "keep_audio": True,
+            "startup_skip_s": 0.1,
+        }
+        payload["stt"] = {
+            "model": "small",
+            "device": "cpu",
+            "compute_type": "int8",
+            "language": "es",
+        }
+        payload["preview"] = {
+            "mode": "none",
+            "timeout_s": 12.5,
+            "overlay_bin": "",
+        }
+        payload["outbox"] = {"poll_seconds": 0.5, "backoff_s": [1, 2.5]}
+        payload["sinks"]["markdown"]["dir"] = str(tmp_path / "new-notes")
+        payload["sinks"]["notecraft"] = {
+            "notebook": "N2",
+            "section": "Log",
+            "notebooks": "",
+            "page_format": "html",
+        }
+        payload["sinks"]["anchor"] = {
+            "base_url": "https://anchor.example:3240/",
+            "token_file": "~/anchor.token",
+            "tag": "voice2",
+            "timeout_s": 7,
+        }
+
+        resp = call(sock, "config.set", config=payload)
+        assert resp["ok"] is True, resp
+        expected = config_to_dict(validate_from_dict(payload))
+        assert resp["config"] == expected
+        assert resp["applied"]["sink"] == "markdown"
+        assert resp["applied"]["enabled_sinks"] == ["markdown", "anchor"]
+        assert resp["applied"]["stt_restarted"] is True
+        assert resp["applied"]["outbox"] == {
+            "poll_seconds": 0.5,
+            "backoff_s": [1.0, 2.5],
+        }
+
+        # Persisted to disk and reloads identically from the file.
+        assert config_path.is_file()
+        persisted = load_config(config_path)
+        assert config_to_dict(persisted) == expected
+        assert persisted.sink == "markdown"
+        assert persisted.sinks["anchor"]["base_url"] == "https://anchor.example:3240"
+
+        # config.get over the socket reflects the applied config.
+        got = call(sock, "config.get")
+        assert got["ok"] and got["config"] == expected
+        assert got["meta"]["config_path"] == str(config_path)
+
+        # Live apply: cfg, audio, notifier, outbox, STT, router.
+        assert daemon.cfg.sink == "markdown"
+        assert daemon.cfg.audio.speech_threshold == 999
+        assert isinstance(daemon.audio, AudioRecorder)
+        assert daemon.audio is not old_audio
+        assert daemon.audio.cfg.source == "new-source"
+        assert "--target=new-source" in daemon.audio.command()
+        assert daemon.notifier.mode == "none"
+        assert daemon.notifier.timeout_s == 12.5
+        assert daemon.outbox_poll_s == 0.5
+        assert daemon.outbox.backoff_s == (1.0, 2.5)
+        # New backoff applies to subsequent retryable failures.
+        note = Note(id="cfg-note", text="x", context=Context())
+        eid = daemon.outbox.enqueue(note, "markdown", now=100.0)
+        daemon.outbox.mark_retryable(eid, "down", now=100.0)
+        assert daemon.outbox.get(eid).next_attempt_at == 101.0
+        # STT swapped and warmed in the background.
+        assert len(created_engines) == 1
+        assert daemon.stt is created_engines[0]
+        assert created_engines[0].cfg.model == "small"
+        assert created_engines[0].cfg.device == "cpu"
+        assert created_engines[0].warmed.wait(1.0)
+        # Router cache invalidated -> next get builds with new config.
+        new_md = daemon.router.get("markdown")
+        assert new_md is not old_md
+        assert new_md.dir == tmp_path / "new-notes"
+        assert daemon._available_destinations() == [
+            ("markdown", "Markdown"),
+            ("anchor", "Anchor"),
+        ]
+    finally:
+        daemon.stop()
+
+
+def validate_from_dict(raw):
+    from pushnote.config import validate_config_dict
+
+    return validate_config_dict(raw)
+
+
+def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
+    config_path = tmp_path / "config.toml"
+    cfg = Config(sink="notecraft", path=config_path)
+    save_config(cfg, config_path)
+    original_text = config_path.read_text(encoding="utf-8")
+    daemon, sock = make_daemon(tmp_path, cfg=cfg)
+    try:
+        bad = config_to_dict(cfg)
+        bad["sink"] = "markdown"
+        bad["audio"]["max_seconds"] = 0
+        resp = call(sock, "config.set", config=bad)
+        assert resp["ok"] is False
+        assert "audio.max_seconds:" in resp["error"]
+        assert config_path.read_text(encoding="utf-8") == original_text
+        assert daemon.cfg.sink == "notecraft"
+        assert daemon.cfg.audio.max_seconds == 300
+
+        bad2 = config_to_dict(cfg)
+        bad2["sink"] = "anchor"
+        bad2["enabled_sinks"] = ["markdown", "notecraft"]
+        resp2 = call(sock, "config.set", config=bad2)
+        assert resp2["ok"] is False
+        assert "enabled_sinks: default sink" in resp2["error"]
+        assert config_path.read_text(encoding="utf-8") == original_text
+
+        resp3 = call(sock, "config.set")
+        assert resp3["ok"] is False
+        assert "config:" in resp3["error"]
+        assert config_path.read_text(encoding="utf-8") == original_text
+    finally:
+        daemon.stop()
+
+
+def test_config_set_write_failure_is_reported_and_not_applied(tmp_path, monkeypatch):
+    config_path = tmp_path / "config.toml"
+    cfg = Config(sink="notecraft", path=config_path)
+    daemon, sock = make_daemon(tmp_path, cfg=cfg)
+    try:
+        import pushnote.daemon as daemon_mod
+
+        def fail_save(*args, **kwargs):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(daemon_mod, "save_config", fail_save)
+        payload = config_to_dict(cfg)
+        payload["sink"] = "anchor"
+        resp = call(sock, "config.set", config=payload)
+        assert resp["ok"] is False
+        assert "config_path:" in resp["error"]
+        assert daemon.cfg.sink == "notecraft"
+        assert not config_path.exists()
+    finally:
+        daemon.stop()
+
+
+def test_enabled_sinks_filter_destination_options_default_first(tmp_path):
+    cfg = Config(
+        sink="notecraft",
+        enabled_sinks=["anchor", "notecraft"],
+        path=tmp_path / "config.toml",
+    )
+    daemon, sock = make_daemon(tmp_path, cfg=cfg, start=False)
+    try:
+        assert daemon._available_destinations() == [
+            ("notecraft", "Notecraft"),
+            ("anchor", "Anchor"),
+        ]
+        resp = daemon._handle_config_set(
+            {
+                "config": {
+                    **config_to_dict(cfg),
+                    "sink": "anchor",
+                    "enabled_sinks": ["markdown", "anchor"],
+                }
+            }
+        )
+        assert resp["ok"] is True
+        assert daemon._available_destinations() == [
+            ("anchor", "Anchor"),
+            ("markdown", "Markdown"),
+        ]
+    finally:
+        daemon.stop()

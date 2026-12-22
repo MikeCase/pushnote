@@ -158,6 +158,19 @@ class Outbox:
             conn.executescript(_SCHEMA)
             conn.commit()
 
+    def set_backoff(self, backoff_s: Iterable[float]) -> None:
+        """Replace the retry schedule for failures recorded from now on."""
+        try:
+            delays = tuple(float(value) for value in backoff_s)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("backoff_s must be numbers in seconds") from exc
+        if not delays or any(value < 0 for value in delays):
+            raise ValueError(
+                "backoff_s must be a non-empty sequence of non-negative seconds"
+            )
+        with self._lock:
+            self.backoff_s = delays
+
     # ------------------------------------------------------------------
     # lifecycle
     # ------------------------------------------------------------------

@@ -299,6 +299,7 @@ def test_ipc_routes_note_to_chosen_destination(tmp_path):
     notifier = FakeNotifier(selected_destination="other")
     cfg = Config(
         sink="markdown",
+        enabled_sinks=["markdown", "other"],
         sinks={"markdown": {"dir": str(tmp_path / "daily")}, "other": {}},
         audio=AudioConfig(),
         stt=STTConfig(),
@@ -333,11 +334,7 @@ def test_ipc_routes_note_to_chosen_destination(tmp_path):
         assert not (tmp_path / "daily").exists()
 
         options = notifier.destination_options[0]
-        assert options is not None
-        assert options[0] == ("markdown", "Markdown")
-        assert ("other", "Other") in options
-        assert ("anchor", "Anchor") in options
-        assert ("notecraft", "Notecraft") in options
+        assert options == [("markdown", "Markdown"), ("other", "Other")]
         assert notifier.default_destinations[0] == "markdown"
     finally:
         e["daemon"].stop()

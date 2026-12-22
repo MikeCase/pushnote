@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -150,6 +151,41 @@ def cmd_sinks(args: argparse.Namespace) -> int:
         return 1
     print(f"configured: {resp.get('configured', '')}")
     print("available: " + ", ".join(resp.get("available", [])))
+    return 0
+
+
+def cmd_config_get(args: argparse.Namespace) -> int:
+    try:
+        resp = ipc.request("config.get", timeout=3.0)
+    except ipc.IpcError as exc:
+        _print_ipc_error("config", exc)
+        return 1
+    if not resp.get("ok"):
+        print(f"pushnote: {resp.get('error', 'request failed')}", file=sys.stderr)
+        return 1
+    print(json.dumps(resp, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_config_set(args: argparse.Namespace) -> int:
+    try:
+        if not args.file or args.file == "-":
+            text = sys.stdin.read()
+        else:
+            text = Path(args.file).expanduser().read_text(encoding="utf-8")
+        payload = json.loads(text)
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"pushnote: invalid config JSON: {exc}", file=sys.stderr)
+        return 1
+    try:
+        resp = ipc.request("config.set", timeout=10.0, config=payload)
+    except ipc.IpcError as exc:
+        _print_ipc_error("config", exc)
+        return 1
+    if not resp.get("ok"):
+        print(f"pushnote: {resp.get('error', 'request failed')}", file=sys.stderr)
+        return 1
+    print(json.dumps(resp, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -318,7 +354,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         cfg = load_config(cfg_path)
         print(
-            f"  sink={cfg.sink} source={cfg.audio.source or '(PipeWire default)'} "
+            f"  sink={cfg.sink} enabled_sinks={','.join(cfg.enabled_sinks)} "
+            f"source={cfg.audio.source or '(PipeWire default)'} "
             f"stt.model={cfg.stt.model} stt.device={cfg.stt.device} "
             f"preview.mode={cfg.preview.mode} preview.timeout_s={cfg.preview.timeout_s:g}"
         )
@@ -423,6 +460,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sinks", help="show configured and available sinks")
     p.set_defaults(handler=cmd_sinks)
+
+    p = sub.add_parser("config", help="read or update configuration")
+    cfg_sub = p.add_subparsers(dest="config_cmd")
+    p_cfg_get = cfg_sub.add_parser(
+        "get", help="print effective config and metadata as JSON"
+    )
+    p_cfg_get.set_defaults(handler=cmd_config_get)
+    p_cfg_set = cfg_sub.add_parser(
+        "set",
+        help="validate, save and apply a full config JSON from a file or stdin",
+    )
+    p_cfg_set.add_argument(
+        "--file",
+        "-f",
+        default="-",
+        help="config JSON file, or - for stdin (default)",
+    )
+    p_cfg_set.set_defaults(handler=cmd_config_set)
 
     p = sub.add_parser("doctor", help="check dependencies and configuration")
     p.set_defaults(handler=cmd_doctor)

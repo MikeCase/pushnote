@@ -15,13 +15,25 @@ from pathlib import Path
 
 from . import paths
 from .audio import AudioRecorder
-from .config import Config
+from .config import (
+    PREVIEW_MODES,
+    STT_COMPUTE_TYPES,
+    STT_DEVICES,
+    STT_MODELS,
+    Config,
+    ConfigError,
+    config_to_dict,
+    load_config,
+    save_config,
+    validate_config_dict,
+)
 from .context import Context, default_context, take_snapshot
 from .ipc import IpcError
 from .note import Note
 from .formatter import context_chips
 from .notifier import Notifier, destination_label, preview_title
 from .outbox import Outbox, deserialize_note
+from .probe import list_audio_sources
 from .router import Router
 from .sinks import SinkError, available_sinks
 from .state import InvalidTransition, State, StateMachine, ToggleAction
@@ -45,9 +57,14 @@ class Daemon:
         debounce_s: float = 0.3,
         outbox: Outbox | None = None,
         router: Router | None = None,
+        stt_factory=None,
+        notifier_factory=None,
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
+        self._stt_factory = stt_factory
+        self._notifier_factory = notifier_factory
+        self._config_lock = threading.Lock()
 
         self.runtime_base = (
             Path(runtime_dir) if runtime_dir is not None else paths.runtime_base()
@@ -100,16 +117,31 @@ class Daemon:
         return self.state_dir / "last.json"
 
     def _available_destinations(self) -> list[tuple[str, str]]:
-        """Picker options: configured sink first, then registry sinks sorted."""
-        names = list(available_sinks())
+        """Picker options: enabled sinks only, configured sink first."""
+        available = set(available_sinks()) | set(self.router.known_names())
+        enabled: list[str] = []
+        for name in self.cfg.enabled_sinks:
+            if name in available and name not in enabled:
+                enabled.append(name)
         configured = self.cfg.sink
-        if configured and configured not in names:
-            names.insert(0, configured)
+        if configured and configured in available and configured not in enabled:
+            enabled.insert(0, configured)
+        if configured and configured in enabled:
+            enabled = [configured] + [name for name in enabled if name != configured]
+        return [(name, destination_label(name)) for name in enabled]
+
+    def _all_sink_options(self) -> list[dict[str, str]]:
+        available = set(available_sinks()) | set(self.router.known_names())
         ordered: list[str] = []
-        if configured and configured in names:
-            ordered.append(configured)
-        ordered.extend(name for name in names if name != configured)
-        return [(name, destination_label(name)) for name in ordered]
+        if self.cfg.sink and self.cfg.sink in available:
+            ordered.append(self.cfg.sink)
+        ordered.extend(sorted(name for name in available if name != self.cfg.sink))
+        return [{"id": name, "label": destination_label(name)} for name in ordered]
+
+    def _config_path(self) -> Path:
+        if self.cfg.path:
+            return Path(self.cfg.path).expanduser()
+        return paths.config_path()
 
     def _load_last(self) -> dict | None:
         try:
@@ -307,6 +339,10 @@ class Daemon:
             return self._handle_sinks()
         if cmd == "retry":
             return self._handle_retry(req)
+        if cmd == "config.get":
+            return self._handle_config_get()
+        if cmd == "config.set":
+            return self._handle_config_set(req)
         if cmd == "ping":
             return {"ok": True, "pong": True}
         return {"ok": False, "error": f"unknown command: {cmd}"}
@@ -364,6 +400,136 @@ class Daemon:
             "configured": self.cfg.sink,
             "available": available_sinks(),
         }
+
+    def _handle_config_get(self) -> dict:
+        from . import __version__
+
+        with self._lock:
+            cfg = self.cfg
+            config = config_to_dict(cfg)
+            config_path = str(self._config_path())
+            available = sorted(set(available_sinks()) | set(self.router.known_names()))
+            sink_options = self._all_sink_options()
+            configured_source = cfg.audio.source
+        meta = {
+            "version": __version__,
+            "config_path": config_path,
+            "sinks": sink_options,
+            "available_sinks": available,
+            "audio_sources": list_audio_sources(configured_source),
+            "stt_models": list(STT_MODELS),
+            "stt_devices": list(STT_DEVICES),
+            "stt_compute_types": list(STT_COMPUTE_TYPES),
+            "preview_modes": list(PREVIEW_MODES),
+        }
+        return {"ok": True, "config": config, "meta": meta}
+
+    def _handle_config_set(self, req: dict) -> dict:
+        raw = req.get("config")
+        with self._config_lock:
+            target = self._config_path()
+            try:
+                validated = validate_config_dict(raw, path=target)
+            except ConfigError as exc:
+                return {"ok": False, "error": str(exc)}
+            try:
+                save_config(validated, target)
+            except OSError as exc:
+                self.log.error("config write failed: %s", exc)
+                return {
+                    "ok": False,
+                    "error": f"config_path: could not write {target}: {exc}",
+                }
+            try:
+                new_cfg = load_config(target)
+            except ConfigError as exc:
+                self.log.error("config reload failed after write: %s", exc)
+                return {
+                    "ok": False,
+                    "error": f"config_path: saved config is invalid: {exc}",
+                }
+            try:
+                applied = self._apply_config(new_cfg)
+            except Exception as exc:  # noqa: BLE001
+                self.log.exception("config apply failed: %s", exc)
+                return {"ok": False, "error": f"config: could not apply: {exc}"}
+            self.log.info(
+                "config updated sink=%s enabled=%s stt_restarted=%s",
+                new_cfg.sink,
+                ",".join(new_cfg.enabled_sinks),
+                applied.get("stt_restarted"),
+            )
+            return {
+                "ok": True,
+                "config": config_to_dict(new_cfg),
+                "applied": applied,
+            }
+
+    def _apply_config(self, new_cfg: Config) -> dict:
+        new_stt = None
+        with self._lock:
+            old_cfg = self.cfg
+            stt_changed = dataclasses.asdict(old_cfg.stt) != dataclasses.asdict(
+                new_cfg.stt
+            )
+            self.cfg = new_cfg
+            self.router.reconfigure(new_cfg)
+
+            if isinstance(self.audio, AudioRecorder):
+                self.audio = AudioRecorder(new_cfg.audio, self.recording_dir)
+            else:
+                try:
+                    self.audio.cfg = new_cfg.audio
+                except Exception:  # noqa: BLE001
+                    pass
+
+            try:
+                if self._notifier_factory is not None:
+                    self.notifier = self._notifier_factory(new_cfg.preview)
+                else:
+                    self.notifier = Notifier(new_cfg.preview)
+            except Exception as exc:  # noqa: BLE001
+                self.log.warning("could not rebuild notifier: %s", exc)
+
+            self.outbox_poll_s = float(new_cfg.outbox.poll_seconds)
+            try:
+                self.outbox.set_backoff(new_cfg.outbox.backoff_s)
+            except Exception as exc:  # noqa: BLE001
+                self.log.warning("could not update outbox backoff: %s", exc)
+
+            if stt_changed:
+                try:
+                    factory = self._stt_factory or (lambda c: SttEngine(c))
+                    new_stt = factory(new_cfg.stt)
+                    self.stt = new_stt
+                except Exception as exc:  # noqa: BLE001
+                    self.log.exception("could not create new STT engine: %s", exc)
+                    new_stt = None
+            self._outbox_wake.set()
+        if new_stt is not None:
+            threading.Thread(
+                target=self._warm_engine,
+                args=(new_stt,),
+                name="pushnote-stt-warmup",
+                daemon=True,
+            ).start()
+        return {
+            "sink": new_cfg.sink,
+            "enabled_sinks": list(new_cfg.enabled_sinks),
+            "stt_restarted": new_stt is not None,
+            "outbox": {
+                "poll_seconds": new_cfg.outbox.poll_seconds,
+                "backoff_s": list(new_cfg.outbox.backoff_s),
+            },
+        }
+
+    def _warm_engine(self, engine) -> None:
+        try:
+            ok = engine.warm()
+            if ok is False:
+                self.log.warning("new STT engine warm-up failed; will retry lazily")
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("new STT engine warm-up failed: %s", exc)
 
     def _invalidate_attempt_locked(self) -> None:
         if self._cancel_event is not None:
@@ -578,15 +744,16 @@ class Daemon:
                 return
 
             destinations = self._available_destinations()
+            default_sink = self.cfg.sink
             result = self.notifier.edit(
                 preview_title(context),
                 text,
                 "Edit note, Enter to save, Esc to discard",
                 cancel_ev,
                 chips=context_chips(context),
-                destination=destination_label(self.cfg.sink),
+                destination=destination_label(default_sink),
                 destinations=destinations,
-                default_destination=self.cfg.sink,
+                default_destination=default_sink,
             )
             if self._aborted(attempt, cancel_ev):
                 self._delete(rec.path)
@@ -623,7 +790,7 @@ class Daemon:
             chosen = getattr(result, "destination", None)
             valid_sinks = {name for name, _ in destinations}
             if not isinstance(chosen, str) or chosen not in valid_sinks:
-                chosen = self.cfg.sink
+                chosen = default_sink
             try:
                 entry_id = self.outbox.enqueue(note, chosen)
             except Exception as exc:  # noqa: BLE001

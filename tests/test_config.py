@@ -1,7 +1,7 @@
 import pytest
 
 from pushnote import paths
-from pushnote.config import ConfigError, load_config
+from pushnote.config import Config, ConfigError, load_config
 
 
 def test_missing_file_uses_defaults(tmp_path):
@@ -20,6 +20,7 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.preview.timeout_s == 30
     assert cfg.preview.overlay_bin == ""
     assert cfg.sinks["markdown"]["dir"] == "~/notes/daily"
+    assert cfg.enabled_sinks == ["anchor", "markdown", "notecraft"]
     assert cfg.outbox.poll_seconds == 2
     assert cfg.outbox.backoff_s == [5, 15, 60, 300, 900, 3600]
 
@@ -73,7 +74,39 @@ count = 3
     assert cfg.preview.timeout_s == 12.5
     assert cfg.sinks["markdown"] == {"dir": "/tmp/pushnote-notes"}
     assert cfg.sinks["fake"] == {"prefix": "mem:", "count": 3}
+    assert cfg.enabled_sinks == ["anchor", "markdown", "notecraft"]
     assert cfg.path == path
+
+
+def test_enabled_sinks_loaded_ordered_deduped_and_sink_appended(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'sink = "markdown"\nenabled_sinks = ["notecraft", "anchor", "notecraft"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.enabled_sinks == ["notecraft", "anchor", "markdown"]
+
+
+def test_enabled_sinks_rejects_empty_list_unknown_and_wrong_type(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('sink = "markdown"\nenabled_sinks = []\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text(
+        'sink = "markdown"\nenabled_sinks = ["markdown", "nope"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError):
+        load_config(path)
+    path.write_text('sink = "markdown"\nenabled_sinks = "markdown"\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_config_direct_construction_keeps_sink_enabled():
+    cfg = Config(sink="anchor", enabled_sinks=["markdown"])
+    assert cfg.enabled_sinks == ["markdown", "anchor"]
 
 
 def test_env_override(tmp_path, monkeypatch):

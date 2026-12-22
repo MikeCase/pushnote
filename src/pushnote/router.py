@@ -20,11 +20,21 @@ class Router:
     ):
         self.cfg = cfg
         self._factory = factory or create_sink
-        self._sinks: dict[str, NoteSink] = dict(sinks or {})
+        self._injected: dict[str, NoteSink] = dict(sinks or {})
+        self._sinks: dict[str, NoteSink] = dict(self._injected)
         self._lock = threading.Lock()
 
     def name(self, name: str | None = None) -> str:
         return name or self.cfg.sink
+
+    def known_names(self) -> list[str]:
+        return list(self._injected)
+
+    def reconfigure(self, cfg: Config) -> None:
+        """Swap config and drop cached sinks; in-flight deliveries keep theirs."""
+        with self._lock:
+            self.cfg = cfg
+            self._sinks = dict(self._injected)
 
     def get(self, name: str | None = None) -> NoteSink:
         sink_name = self.name(name)
