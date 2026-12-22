@@ -371,7 +371,7 @@ transcription vocabulary.
 
 - **`pushnote doctor`** checks binaries, config, source, CUDA/model cache,
   Notecraft CLI, Anchor reachability and token presence, and the daemon socket.
-- **No sound captured / mic is quiet**: some headsets (e.g. some headsets)
+- **No sound captured / mic is quiet**: some headsets (a quiet mic is common)
   report very low levels — the daemon normalizes before transcription, but
   `speech_threshold` may need lowering or raising for your mic. Don't use
   `parec`: on PipeWire it can return silence; pushnote uses `pw-record`.

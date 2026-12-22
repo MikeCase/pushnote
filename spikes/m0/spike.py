@@ -3,13 +3,14 @@
 
 import argparse
 import array
+import os
 import subprocess
 import sys
 import time
 import wave
 from pathlib import Path
 
-DEFAULT_SOURCE = "alsa_input.usb-Example_Mic-00.mono-fallback"
+DEFAULT_SOURCE = os.environ.get("PUSHNOTE_AUDIO_SOURCE", "")
 HERE = Path(__file__).resolve().parent
 
 
@@ -21,9 +22,10 @@ def record(
     wait_speech: bool = False,
 ) -> None:
     raw = path.with_suffix(".raw")
-    cmd = [
-        "pw-record",
-        "--target=" + source,
+    cmd = ["pw-record"]
+    if source:
+        cmd.append("--target=" + source)
+    cmd += [
         "--rate",
         str(rate),
         "--channels",

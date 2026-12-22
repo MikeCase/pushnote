@@ -35,7 +35,7 @@ def make_note(text="hello world", nid="n-1") -> Note:
             file="cli.py",
             cwd="/home/user/pushnote",
             timestamp="t",
-            hostname="the dev desktop",
+            hostname="test-host",
         ),
     )
 
@@ -68,7 +68,7 @@ open({str(argv_side)!r}, "w", encoding="utf-8").write(json.dumps(sys.argv))
         "file": "cli.py",
         "cwd": "/home/user/pushnote",
         "timestamp": "t",
-        "hostname": "the dev desktop",
+        "hostname": "test-host",
         "url": "",
         "selection": "",
     }

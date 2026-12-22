@@ -12,7 +12,7 @@ this a good idea and what shape should it take" pass.
 
 **It is:** one small local daemon + a global hotkey + a ~2-second preview
 overlay. Everything runs on this machine; the only network hop is to the
-self-hosted Anchor on the Anchor host (LAN).
+self-hosted Anchor on the local network (optional sink).
 
 **It isn't:** a meeting transcriber, a screen recorder, an always-listening
 assistant, or a cloud service. No audio leaves the box. No OCR of the screen in
@@ -27,19 +27,19 @@ Decisions already made (from the intake):
   Obsidian/Joplin are installed on this machine but not in use, so they're not
   targets (the generic markdown sink happens to be Obsidian-compatible anyway).
 
-## 2. Environment it runs in (verified on the dev desktop)
+## 2. Environment it was developed on
 
 | Thing | State |
 |---|---|
 | Session | KDE Plasma 5.27, X11 (not Wayland) |
-| Audio | PipeWire; USB headset microphone mono source present (`alsa_input.usb-Example_Mic-00.mono-fallback`) |
-| GPU | RTX 4060 8 GB — local STT is comfortably real-time |
-| Runtimes | Python 3.12, `uv`, Node, cargo, docker |
-| X11 tools | `xprop`, `xwininfo` present; no `xdotool`/`wmctrl` |
-| Audio tools | `pw-record`, `parec`, `pw-dump`, `ffmpeg` present |
-| Notecraft | `/usr/bin/notecraft` + `/usr/bin/notecraft-cli`, notebooks in `~/Documents/NoteCraft`, only the welcome notebook so far |
-| Anchor | container `anchor` on anchor.example.lan, `ghcr.io/zhfahim/anchor:0.18.1`, port 3240, data on `a local data directory` |
-| Hotkey | `kglobalaccel5` running; KDE custom shortcut can call any command |
+| Audio | PipeWire; a USB headset microphone (`pw-record`, 16 kHz mono capture) |
+| GPU | NVIDIA GPU (8 GB) on the dev desktop; CPU fallback also works |
+| Runtimes | Python 3.12, `uv`, Node, cargo |
+| X11 tools | `xprop`, `xwininfo` |
+| Audio tools | `pw-record`, `parec`, `pw-dump`, `ffmpeg` |
+| Notecraft | `notecraft` + `notecraft-cli` installed; notebooks folder is configurable |
+| Anchor | self-hosted Anchor 0.18.1 on the local network (default port 3240) |
+| Hotkey | X11 global shortcut via the tray (earlier prototypes used a KDE custom shortcut) |
 
 ## 3. The flow
 
@@ -117,7 +117,7 @@ with a cheap regex.
   - `pw-record` emits a single large click at stream start (peak near full
     scale) — ignore the first ~0.5 s, and don't use raw RMS > threshold alone
     for speech detection without skipping it.
-  - The USB headset mic is quiet: conversational speech sits around rms
+  - The test headset mic is quiet: conversational speech sits around rms
     ~0.01–0.02 full-scale (peaks ~0.1), with background noise ~0.001. Peak
     normalize (DC-remove → scale to 0.9) before STT/VAD; raw level is too low
     for reliable VAD.
@@ -252,11 +252,11 @@ launched from the desktop entry, or does the autostart need a wrapper? Verify
 before committing to path 1; if control mode is awkward, the markdown-folder
 sink stays the default and Notecraft becomes opt-in.
 
-### 7.2 Anchor (the Anchor host)
+### 7.2 Anchor (self-hosted)
 
 Anchor is a self-hosted Keep-style notes app (NestJS + Prisma + Postgres,
-Next.js frontend) at `anchor.example.lan:3240`, running the latest stable release,
-`0.18.1`. It has a real REST API — undocumented, but every route accepts a
+Next.js frontend) reached at a LAN address (default port 3240); tested against
+release `0.18.1`. It has a real REST API — undocumented, but every route accepts a
 per-user API token as `Authorization: Bearer <token>`. The token is 64 hex
 chars, managed in Settings → API token, and has no scopes (full account), so
 treat it as a secret and store it outside the config file.
@@ -281,7 +281,7 @@ treat it as a secret and store it outside the config file.
 - Gotcha: don't retry on `401`. A known bug makes repeated 401s from Anchor's
   auth/sync endpoints trigger fail2ban IP bans. A bad token should surface as
   "Anchor: token rejected" and stop, not loop.
-- Anchor is the one sink that leaves the machine — LAN only, to the Anchor host.
+- Anchor is the one sink that leaves the machine — LAN only, to the configured Anchor server.
 
 Adapter plan: one `anchor` sink behind the same `add_note` interface. It finds
 or creates today's `Voice notes — YYYY-MM-DD` note (remember the note id in

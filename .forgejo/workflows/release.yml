@@ -1,9 +1,9 @@
 name: Release (Forgejo)
 
 # Forgejo Actions twin of .github/workflows/release.yml.
-# - runs-on matches the runner label on forge.example.org: self-hosted runner is a
-#   host-mode runner with the label `fast`. Change it to your own runner's
-#   label (e.g. `docker`) on another Forgejo instance.
+# - runs-on matches your Forgejo runner's label. This repo's own runner is
+#   host-mode with the label `fast`; change it to your runner's label
+#   (e.g. `docker`) on another Forgejo instance.
 # - publishes to the same repo's Releases via the automatic Forgejo token
 #   (FORGEJO_TOKEN) and the Forgejo REST API; no GitHub-only actions used.
 

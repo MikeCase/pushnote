@@ -22,7 +22,7 @@ def make_note(note_id="n-1", text="hello", day=22, minute=32) -> Note:
         text=text,
         context=Context(
             timestamp="t",
-            hostname="the dev desktop",
+            hostname="test-host",
             app="Code",
             title="cli.py — pushnote",
             repo="pushnote",
