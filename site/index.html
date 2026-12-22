@@ -438,7 +438,7 @@
 
           <div class="feature">
             <h3>Settings edits the live config</h3>
-            <p>Notes apps and their fields, audio source and speech threshold (with a slider), the recordings folder, speech-to-text model (with download) and device, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
+            <p>Hotkey (record it right there), notes apps and their fields, audio source and speech threshold (with a slider), the recordings folder, speech-to-text model (with download) and device, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
           </div>
         </div>
 
@@ -511,7 +511,7 @@
       <div class="container install">
         <div class="install__aside">
           <p class="eyebrow"><span class="eyebrow__num">07</span> Install</p>
-          <h2>From clone to first note.</h2>
+          <h2>Install in one command.</h2>
           <p class="lead lead--sm">
             Linux/X11 for now, tested on KDE Plasma 5.27. Wayland hasn't been tested.
           </p>
@@ -519,8 +519,8 @@
           <dl class="req">
             <div><dt>OS</dt><dd>Linux with X11 (KDE Plasma 5.27 tested)</dd></div>
             <div><dt>Audio</dt><dd>PipeWire — <code class="inline">pw-record</code>, <code class="inline">pactl</code></dd></div>
-            <div><dt>Python</dt><dd>3.12 + <a href="https://docs.astral.sh/uv/">uv</a></dd></div>
-            <div><dt>Rust</dt><dd>1.99.1, only to build the overlay and tray</dd></div>
+            <div><dt>Python</dt><dd>3.12 — provisioned by the installer; the .deb bundles its own venv and needs system <code class="inline">python3.12</code></dd></div>
+            <div><dt>Rust</dt><dd>Not needed — prebuilt overlay and tray binaries ship in Releases (Rust 1.99.1 only to build from source)</dd></div>
             <div><dt>Tools</dt><dd><code class="inline">xprop</code>, <code class="inline">git</code>; optionally <code class="inline">kdialog</code> (fallback preview) and <code class="inline">gdbus</code> (toasts)</dd></div>
             <div><dt>Notes app</dt><dd>At least one — a folder is enough, or Notecraft, Anchor, a command, a webhook, a plugin</dd></div>
           </dl>
@@ -531,8 +531,8 @@
             <div class="step-block__head">
               <span class="step-block__num">01</span>
               <div>
-                <h3>Daemon and CLI</h3>
-                <p>Clone, install into a venv, and put <code class="inline">pushnote</code> on your PATH.</p>
+                <h3>One command</h3>
+                <p>Per-user, no sudo. Downloads the latest release (prebuilt tray and overlay), creates an isolated Python venv, installs <code class="inline">pushnote</code> into <code class="inline">~/.local/bin</code>, adds the systemd user units, icons and desktop entry, starts the services and runs <code class="inline">doctor</code>.</p>
               </div>
             </div>
             <div class="code">
@@ -540,21 +540,19 @@
                 <span class="code__name">Terminal</span>
                 <button class="copy" type="button" data-copy>Copy</button>
               </div>
-<pre><code>git clone https://github.com/your-org/pushnote.git pushnote &amp;&amp; cd pushnote
-
-uv venv
-uv pip install -e .
-mkdir -p ~/.local/bin
-ln -sf "$PWD/.venv/bin/pushnote" ~/.local/bin/pushnote</code></pre>
+<pre><code>curl -fsSL \
+  https://raw.githubusercontent.com/your-org/pushnote/main/scripts/install.sh \
+  | sh</code></pre>
             </div>
+            <p class="caption caption--tight">From a checkout, run <code class="inline">./scripts/install.sh</code> instead. <code class="inline">--update</code> and <code class="inline">--uninstall</code> are supported; config, state and recordings are kept.</p>
           </div>
 
           <div class="step-block">
             <div class="step-block__head">
               <span class="step-block__num">02</span>
               <div>
-                <h3>Overlay and tray</h3>
-                <p>Release build with Cargo; the first one takes a minute or two. Installs the two Rune binaries that draw the card, the tray icon and the pill.</p>
+                <h3>Or install the .deb</h3>
+                <p>For Pop!_OS, Ubuntu and Debian. Bundles the app in <code class="inline">/opt/pushnote</code>, binaries in <code class="inline">/usr/bin</code>, icons, desktop entry and user units.</p>
               </div>
             </div>
             <div class="code">
@@ -562,77 +560,34 @@ ln -sf "$PWD/.venv/bin/pushnote" ~/.local/bin/pushnote</code></pre>
                 <span class="code__name">Terminal</span>
                 <button class="copy" type="button" data-copy>Copy</button>
               </div>
-<pre><code>cd overlay
-cargo build --release
-install -Dm755 target/release/pushnote-overlay ~/.local/bin/pushnote-overlay
-install -Dm755 target/release/pushnote-tray    ~/.local/bin/pushnote-tray
-cd ..</code></pre>
+<pre><code># download pushnote_0.1.0_amd64.deb from Releases, then:
+sudo apt install ./pushnote_0.1.0_amd64.deb
+systemctl --user daemon-reload
+systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre>
             </div>
+            <p class="caption caption--tight">Grab it from <a href="https://github.com/your-org/pushnote/releases/latest">Releases</a> (the page also carries the release tarball and checksums).</p>
           </div>
 
           <div class="step-block">
             <div class="step-block__head">
               <span class="step-block__num">03</span>
               <div>
-                <h3>Services</h3>
-                <p>Two systemd user units: the daemon and the tray. The tray opens Settings on demand and shows the recording pill.</p>
-              </div>
-            </div>
-            <div class="code">
-              <div class="code__bar">
-                <span class="code__name">Terminal</span>
-                <button class="copy" type="button" data-copy>Copy</button>
-              </div>
-<pre><code>mkdir -p ~/.config/systemd/user
-cp packaging/pushnote.service packaging/pushnote-tray.service \
-~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre>
-            </div>
-          </div>
-
-          <div class="step-block">
-            <div class="step-block__head">
-              <span class="step-block__num">04</span>
-              <div>
-                <h3>Icons and launcher entry</h3>
-                <p>The app mark, the colourful tray glyphs, and a desktop entry whose launcher opens Settings. A second launch hands over to the running tray, so there is only one per session.</p>
-              </div>
-            </div>
-            <div class="code">
-              <div class="code__bar">
-                <span class="code__name">Terminal</span>
-                <button class="copy" type="button" data-copy>Copy</button>
-              </div>
-<pre><code>mkdir -p ~/.local/share/icons ~/.local/share/applications
-cp -r overlay/packaging/icons/hicolor ~/.local/share/icons/
-install -Dm644 overlay/packaging/pushnote.desktop \
-~/.local/share/applications/pushnote.desktop
-gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2&gt;/dev/null || true
-kbuildsycoca5 --noincremental 2&gt;/dev/null || true</code></pre>
-            </div>
-          </div>
-
-          <div class="step-block">
-            <div class="step-block__head">
-              <span class="step-block__num">05</span>
-              <div>
-                <h3>Bind the hotkey</h3>
-                <p>KDE: System Settings → Shortcuts → Custom → New → Command. If <code class="inline">pushnote</code> isn't on the shortcut runner's PATH, use the full path.</p>
+                <h3>Choose your hotkey and notes app</h3>
+                <p>Open the tray icon → <strong>Settings</strong>. No KDE shortcut setup needed — the tray grabs the global shortcut itself.</p>
               </div>
             </div>
             <dl class="hotkey">
-              <div><dt>Command</dt><dd><code class="inline">pushnote toggle</code></dd></div>
-              <div><dt>Trigger</dt><dd><code class="inline">Meta+Alt+N</code></dd></div>
+              <div><dt>Hotkey</dt><dd><code class="inline">Settings → Hotkey → Record shortcut</code> — default <code class="inline">Meta+Alt+N</code>, e.g. <code class="inline">Ctrl+Alt+N</code></dd></div>
+              <div><dt>Notes apps</dt><dd><code class="inline">Settings → Notes apps → Add notes app</code> — Markdown/Obsidian, Notecraft, Anchor, Command, Webhook or a plugin</dd></div>
             </dl>
           </div>
 
           <div class="step-block step-block--last">
             <div class="step-block__head">
-              <span class="step-block__num">06</span>
+              <span class="step-block__num">04</span>
               <div>
                 <h3>Check it</h3>
-                <p><code class="inline">doctor</code> checks binaries, config, audio source, CUDA/model cache, the Notecraft CLI, Anchor reachability and the daemon socket.</p>
+                <p><code class="inline">doctor</code> checks binaries, config, hotkey, audio source, CUDA/model cache, the Notecraft CLI, Anchor reachability and the daemon socket.</p>
               </div>
             </div>
             <div class="code">
