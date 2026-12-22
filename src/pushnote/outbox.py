@@ -38,6 +38,7 @@ def serialize_note(note: Note) -> str:
         "created_at": note.created_at.isoformat(),
         "text": note.text or "",
         "context": {name: getattr(ctx, name, "") or "" for name in CONTEXT_FIELDS},
+        "audio_path": getattr(note, "audio_path", None),
     }
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
@@ -66,11 +67,15 @@ def deserialize_note(payload: str) -> Note:
     if not isinstance(ctx_raw, dict):
         raise ValueError("invalid note payload: context must be an object")
     ctx_values = {name: str(ctx_raw.get(name, "") or "") for name in CONTEXT_FIELDS}
+    audio_path = data.get("audio_path")
+    if audio_path is not None and not isinstance(audio_path, str):
+        raise ValueError("invalid note payload: audio_path must be a string")
     return Note(
         id=note_id,
         created_at=created_at,
         text=text,
         context=Context(**ctx_values),
+        audio_path=audio_path,
     )
 
 

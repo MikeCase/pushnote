@@ -157,6 +157,16 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_model_cache_info", lambda model: (None, None))
     monkeypatch.setattr(cli, "_which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
+    import pushnote.models as models_mod
+
+    monkeypatch.setattr(
+        models_mod,
+        "is_model_cached",
+        lambda model, cache_dir=None: model in ("large-v3-turbo", "small"),
+    )
+    monkeypatch.setattr(
+        models_mod, "hf_hub_cache_dir", lambda cache_dir=None: tmp_path / "hub"
+    )
 
     def no_daemon(cmd, **kwargs):
         raise cli.ipc.IpcError("not running")
@@ -182,3 +192,50 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     )
     assert str(plugins) in plugins_line
     assert "loaded type(s), 1 file(s)" in plugins_line
+    models_line = next(line for line in out.splitlines() if line.startswith("models:"))
+    assert (
+        models_line == "models: large-v3-turbo [cached], distil-large-v3 [missing], "
+        "medium [missing], small [cached]"
+    )
+    keep_line = next(
+        line for line in out.splitlines() if line.startswith("audio keep_dir:")
+    )
+    assert "pushnote/audio" in keep_line
+    assert "[keep_audio=false]" in keep_line
+
+
+def test_last_prints_audio_path_when_present(monkeypatch, capsys):
+    def fake_request(cmd, **kwargs):
+        return {
+            "ok": True,
+            "note": {
+                "created_at": "2026-12-22T14:32:00-06:00",
+                "text": "hello",
+                "sink": "markdown",
+                "where": {"path": "/tmp/daily.md"},
+                "context": {},
+                "audio_path": "/tmp/kept/2026-12-22_143200_abcd1234.wav",
+            },
+        }
+
+    monkeypatch.setattr(cli.ipc, "request", fake_request)
+    assert cli.main(["last"]) == 0
+    out = capsys.readouterr().out
+    assert "audio: /tmp/kept/2026-12-22_143200_abcd1234.wav" in out
+
+    def fake_no_audio(cmd, **kwargs):
+        return {
+            "ok": True,
+            "note": {
+                "created_at": "t",
+                "text": "hello",
+                "sink": "markdown",
+                "where": {"path": "/tmp/daily.md"},
+                "context": {},
+                "audio_path": None,
+            },
+        }
+
+    monkeypatch.setattr(cli.ipc, "request", fake_no_audio)
+    assert cli.main(["last"]) == 0
+    assert "audio:" not in capsys.readouterr().out

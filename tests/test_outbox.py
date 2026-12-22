@@ -1,3 +1,4 @@
+import json
 import threading
 from datetime import datetime, timezone
 
@@ -61,6 +62,27 @@ def test_payload_roundtrip_preserves_note_and_context():
     assert restored.context.repo == "pushnote"
     assert restored.created_at == note.created_at
     assert restored.created_at.tzinfo is not None
+    assert restored.audio_path is None
+
+
+def test_payload_audio_path_roundtrip_and_old_rows_without_key():
+    note = make_note()
+    note.audio_path = "/tmp/kept/recording.wav"
+    payload = serialize_note(note)
+    assert json.loads(payload)["audio_path"] == "/tmp/kept/recording.wav"
+    assert deserialize_note(payload).audio_path == "/tmp/kept/recording.wav"
+
+    old_payload = json.dumps(
+        {
+            "id": "old-1",
+            "created_at": "2026-12-22T14:32:00+00:00",
+            "text": "old row",
+            "context": {"repo": "pushnote"},
+        }
+    )
+    restored = deserialize_note(old_payload)
+    assert restored.id == "old-1"
+    assert restored.audio_path is None
 
 
 def test_deserialize_rejects_bad_payloads():

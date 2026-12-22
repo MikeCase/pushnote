@@ -6,6 +6,7 @@ import dataclasses
 import json
 import logging
 import os
+import shutil
 import socket
 import threading
 import time
@@ -31,6 +32,7 @@ from .context import Context, default_context, take_snapshot
 from .ipc import IpcError
 from .note import Note
 from .formatter import context_chips
+from . import models as models_mod
 from .notifier import Notifier, destination_label, preview_title
 from .outbox import Outbox, deserialize_note
 from .probe import list_audio_sources
@@ -59,6 +61,8 @@ class Daemon:
         router: Router | None = None,
         stt_factory=None,
         notifier_factory=None,
+        model_cache_dir: Path | str | None = None,
+        model_downloader=None,
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
@@ -69,6 +73,10 @@ class Daemon:
         self._stt_factory = stt_factory
         self._notifier_factory = notifier_factory
         self._config_lock = threading.Lock()
+        self._model_cache_dir = model_cache_dir
+        self._model_downloader = model_downloader
+        self._model_job: dict | None = None
+        self._model_job_lock = threading.Lock()
 
         self.runtime_base = (
             Path(runtime_dir) if runtime_dir is not None else paths.runtime_base()
@@ -186,6 +194,7 @@ class Daemon:
                 "url": receipt.url,
             },
             "context": dataclasses.asdict(note.context),
+            "audio_path": getattr(note, "audio_path", None),
         }
 
     def _write_last(self, data: dict) -> None:
@@ -367,6 +376,10 @@ class Daemon:
             return self._handle_config_get()
         if cmd == "config.set":
             return self._handle_config_set(req)
+        if cmd == "stt.models":
+            return self._handle_stt_models()
+        if cmd == "stt.download":
+            return self._handle_stt_download(req)
         if cmd == "ping":
             return {"ok": True, "pong": True}
         return {"ok": False, "error": f"unknown command: {cmd}"}
@@ -426,6 +439,117 @@ class Daemon:
             "instances": self._sink_instances_payload(),
         }
 
+    def _handle_stt_models(self) -> dict:
+        with self._lock:
+            configured = self.cfg.stt.model
+        models = [
+            {
+                "id": model_id,
+                "cached": models_mod.is_model_cached(
+                    model_id, cache_dir=self._model_cache_dir
+                ),
+            }
+            for model_id in models_mod.suggested_models(configured)
+        ]
+        with self._model_job_lock:
+            job = dict(self._model_job) if self._model_job is not None else None
+        try:
+            download_dir = str(models_mod.hf_hub_cache_dir(self._model_cache_dir))
+        except Exception:  # noqa: BLE001
+            download_dir = ""
+        return {
+            "ok": True,
+            "models": models,
+            "job": job,
+            "download_dir": download_dir,
+        }
+
+    def _handle_stt_download(self, req: dict) -> dict:
+        raw = req.get("model")
+        if not isinstance(raw, str) or not raw.strip():
+            return {"ok": False, "error": "model: must be a non-empty string"}
+        model = raw.strip()
+        with self._model_job_lock:
+            job = self._model_job
+            if job is not None and job.get("state") == "downloading":
+                return {
+                    "ok": False,
+                    "error": f"a download is already running ({job.get('model')})",
+                }
+            if models_mod.is_model_cached(model, cache_dir=self._model_cache_dir):
+                self._model_job = {
+                    "model": model,
+                    "state": "done",
+                    "error": None,
+                }
+                return {"ok": True, "job": dict(self._model_job)}
+            self._model_job = {
+                "model": model,
+                "state": "downloading",
+                "error": None,
+            }
+            snapshot = dict(self._model_job)
+        threading.Thread(
+            target=self._run_model_download,
+            args=(model,),
+            name=f"pushnote-model-{model}",
+            daemon=True,
+        ).start()
+        return {"ok": True, "job": snapshot}
+
+    def _build_stt_engine(self, stt_cfg):
+        factory = self._stt_factory or (lambda c: SttEngine(c))
+        return factory(stt_cfg)
+
+    def _run_model_download(self, model: str) -> None:
+        started = time.monotonic()
+        error: str | None = None
+        try:
+            if self._model_downloader is not None:
+                result = self._model_downloader(model)
+            else:
+                result = models_mod.download_model(
+                    model, cache_dir=self._model_cache_dir
+                )
+            if result is None:
+                error = f"download failed for {model}"
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"[:200]
+        elapsed = time.monotonic() - started
+        with self._model_job_lock:
+            self._model_job = {
+                "model": model,
+                "state": "error" if error else "done",
+                "error": error,
+            }
+        self.log.info(
+            "model download model=%s state=%s duration_s=%.2f%s",
+            model,
+            "error" if error else "done",
+            elapsed,
+            f" error={error}" if error else "",
+        )
+        if error:
+            return
+        warm_engine = None
+        with self._lock:
+            if self.cfg.stt.model == model:
+                try:
+                    warm_engine = self._build_stt_engine(self.cfg.stt)
+                    self.stt = warm_engine
+                except Exception as exc:  # noqa: BLE001
+                    self.log.exception(
+                        "could not swap in newly downloaded STT: %s", exc
+                    )
+                    warm_engine = None
+        if warm_engine is not None:
+            threading.Thread(
+                target=self._warm_engine,
+                args=(warm_engine,),
+                name="pushnote-stt-warmup",
+                daemon=True,
+            ).start()
+
     def _handle_config_get(self) -> dict:
         from . import __version__
 
@@ -442,7 +566,7 @@ class Daemon:
             "available_sinks": available_sinks(),
             "sink_types": sink_types(),
             "audio_sources": list_audio_sources(configured_source),
-            "stt_models": list(STT_MODELS),
+            "stt_models": models_mod.suggested_models(cfg.stt.model),
             "stt_devices": list(STT_DEVICES),
             "stt_compute_types": list(STT_COMPUTE_TYPES),
             "preview_modes": list(PREVIEW_MODES),
@@ -529,8 +653,7 @@ class Daemon:
 
             if stt_changed:
                 try:
-                    factory = self._stt_factory or (lambda c: SttEngine(c))
-                    new_stt = factory(new_cfg.stt)
+                    new_stt = self._build_stt_engine(new_cfg.stt)
                     self.stt = new_stt
                 except Exception as exc:  # noqa: BLE001
                     self.log.exception("could not create new STT engine: %s", exc)
@@ -693,6 +816,44 @@ class Daemon:
         except OSError as exc:
             self.log.debug("could not delete %s: %s", path, exc)
 
+    def _keep_recording(self, src_path: Path | str, note: Note) -> str | None:
+        """Move the runtime WAV into keep_dir; fall back to keeping it put."""
+        src = Path(src_path)
+        if not src.exists():
+            self.log.warning("could not keep recording: missing %s", src)
+            return None
+        keep_dir = Path(self.cfg.audio.keep_dir).expanduser()
+        try:
+            created = not keep_dir.exists()
+            keep_dir.mkdir(parents=True, exist_ok=True)
+            if created:
+                try:
+                    os.chmod(keep_dir, 0o700)
+                except OSError:
+                    pass
+            stamp = note.created_at.strftime("%Y-%m-%d_%H%M%S")
+            base = f"{stamp}_{note.id[:8]}"
+            dest = keep_dir / f"{base}.wav"
+            suffix = 2
+            while dest.exists():
+                dest = keep_dir / f"{base}-{suffix}.wav"
+                suffix += 1
+            shutil.move(str(src), str(dest))
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+            self.log.info("kept recording path=%s", dest)
+            return str(dest)
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning(
+                "could not move recording %s to %s: %s; leaving in runtime dir",
+                src,
+                keep_dir,
+                exc,
+            )
+            return str(src)
+
     def _take_snapshot(self) -> Context:
         try:
             context = self.snapshotter()
@@ -825,6 +986,8 @@ class Daemon:
             valid_sinks = {name for name, _ in destinations}
             if not isinstance(chosen, str) or chosen not in valid_sinks:
                 chosen = default_sink
+            if self.cfg.audio.keep_audio and rec.path:
+                note.audio_path = self._keep_recording(rec.path, note)
             try:
                 entry_id = self.outbox.enqueue(note, chosen)
             except Exception as exc:  # noqa: BLE001

@@ -40,6 +40,7 @@ def test_config_to_dict_full_schema():
         "max_seconds": 300,
         "keep_audio": False,
         "startup_skip_s": 0.6,
+        "keep_dir": "~/.local/share/pushnote/audio",
     }
     assert d["stt"] == {
         "model": "large-v3-turbo",
@@ -118,6 +119,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     )
     cfg.audio.speech_threshold = 500
     cfg.audio.source = "src-test"
+    cfg.audio.keep_dir = str(tmp_path / "kept-audio")
     cfg.stt.device = "cpu"
     cfg.preview.mode = "none"
     cfg.preview.timeout_s = 12.5
@@ -132,6 +134,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     assert "enabled_sinks" not in raw
     assert raw["sink"] == "notecraft"
     assert raw["audio"]["speech_threshold"] == 500
+    assert raw["audio"]["keep_dir"] == str(tmp_path / "kept-audio")
     assert raw["stt"]["device"] == "cpu"
     assert raw["preview"] == {"mode": "none", "timeout_s": 12.5, "overlay_bin": ""}
     assert raw["outbox"] == {"poll_seconds": 0.5, "backoff_s": [1.0, 2.5]}
@@ -357,6 +360,8 @@ def _case(mutator):
             lambda d: d["audio"].__setitem__("startup_skip_s", -0.1),
             "audio.startup_skip_s:",
         ),
+        (lambda d: d["audio"].__setitem__("keep_dir", ""), "audio.keep_dir:"),
+        (lambda d: d["audio"].__setitem__("keep_dir", 5), "audio.keep_dir:"),
         (lambda d: d["stt"].__setitem__("model", ""), "stt.model:"),
         (lambda d: d["stt"].__setitem__("device", "tpu"), "stt.device:"),
         (lambda d: d["stt"].__setitem__("compute_type", ""), "stt.compute_type:"),

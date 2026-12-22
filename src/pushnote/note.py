@@ -15,3 +15,4 @@ class Note:
     created_at: datetime = field(default_factory=lambda: datetime.now().astimezone())
     text: str = ""
     context: Context = field(default_factory=Context)
+    audio_path: str | None = None

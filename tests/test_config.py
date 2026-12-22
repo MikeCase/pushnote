@@ -12,6 +12,8 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.audio.silence_hold_ms == 1500
     assert cfg.audio.max_seconds == 300
     assert cfg.audio.keep_audio is False
+    assert cfg.audio.startup_skip_s == 0.6
+    assert cfg.audio.keep_dir == "~/.local/share/pushnote/audio"
     assert cfg.stt.model == "large-v3-turbo"
     assert cfg.stt.device == "cuda"
     assert cfg.stt.compute_type == "float16"
@@ -47,6 +49,7 @@ speech_threshold = 500
 silence_hold_ms = 2000
 max_seconds = 60
 keep_audio = true
+keep_dir = "/tmp/keep-audio"
 
 [stt]
 model = "small"
@@ -87,6 +90,7 @@ timeout_s = 7
     assert cfg.audio.silence_hold_ms == 2000
     assert cfg.audio.max_seconds == 60
     assert cfg.audio.keep_audio is True
+    assert cfg.audio.keep_dir == "/tmp/keep-audio"
     assert cfg.stt.model == "small"
     assert cfg.stt.device == "cpu"
     assert cfg.stt.compute_type == "int8"

@@ -210,6 +210,7 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
             "max_seconds": 120,
             "keep_audio": True,
             "startup_skip_s": 0.1,
+            "keep_dir": str(tmp_path / "kept"),
         }
         payload["stt"] = {
             "model": "small",
@@ -253,6 +254,7 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
 
         assert daemon.cfg.sink == "markdown"
         assert daemon.cfg.audio.speech_threshold == 999
+        assert daemon.cfg.audio.keep_dir == str(tmp_path / "kept")
         assert isinstance(daemon.audio, AudioRecorder)
         assert daemon.audio is not old_audio
         assert daemon.audio.cfg.source == "new-source"

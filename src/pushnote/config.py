@@ -18,6 +18,7 @@ import tomli_w
 from . import paths
 
 DEFAULT_MARKDOWN_DIR = "~/notes/daily"
+DEFAULT_KEEP_DIR = "~/.local/share/pushnote/audio"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
 DEFAULT_SINK_ID = "notecraft"
 DEFAULT_ANCHOR_URL = "http://localhost:3240"
@@ -51,6 +52,7 @@ class AudioConfig:
     max_seconds: int = 300
     keep_audio: bool = False
     startup_skip_s: float = 0.6
+    keep_dir: str = DEFAULT_KEEP_DIR
 
 
 @dataclass
@@ -521,6 +523,7 @@ def config_to_dict(cfg: Config) -> dict:
             "max_seconds": cfg.audio.max_seconds,
             "keep_audio": cfg.audio.keep_audio,
             "startup_skip_s": cfg.audio.startup_skip_s,
+            "keep_dir": cfg.audio.keep_dir,
         },
         "stt": {
             "model": cfg.stt.model,
@@ -631,6 +634,10 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
             audio_raw.get("startup_skip_s", defaults.audio.startup_skip_s),
             "audio.startup_skip_s",
             min_value=0.0,
+        ),
+        keep_dir=_v_str(
+            audio_raw.get("keep_dir", defaults.audio.keep_dir),
+            "audio.keep_dir",
         ),
     )
 

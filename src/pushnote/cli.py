@@ -140,6 +140,9 @@ def cmd_last(args: argparse.Namespace) -> int:
     chips = [f"{k}={ctx[k]}" for k in ("repo", "branch", "file", "app") if ctx.get(k)]
     if chips:
         print("  context: " + " · ".join(chips))
+    audio_path = note.get("audio_path")
+    if audio_path:
+        print(f"  audio: {audio_path}")
     return 0
 
 
@@ -452,6 +455,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print(f"model cache ({repo_id}): {cache} [{state}]")
     else:
         print(f"model cache: unknown for model {model!r}")
+
+    from .models import hf_hub_cache_dir, is_model_cached, suggested_models
+
+    model_status = ", ".join(
+        f"{name} [{'cached' if is_model_cached(name) else 'missing'}]"
+        for name in suggested_models(model)
+    )
+    print(f"models: {model_status}")
+    try:
+        print(f"model cache dir: {hf_hub_cache_dir()}")
+    except Exception:  # noqa: BLE001
+        pass
+    if cfg is not None:
+        keep_dir = Path(cfg.audio.keep_dir).expanduser()
+        print(
+            f"audio keep_dir: {keep_dir} "
+            f"[keep_audio={str(cfg.audio.keep_audio).lower()}]"
+        )
 
     sock = paths.socket_path()
     try:
