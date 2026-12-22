@@ -273,9 +273,17 @@ URL. Optional later: tag captures `voice` so they're filterable.
 
 ## 8. Process and runtime layout
 
-- **Language:** Python 3.12 via `uv` (fastest path to faster-whisper; Qt overlay
-  available through PySide6). One package, `pushnote`, exposing the daemon
-  and a CLI.
+- **Language:** Python 3.12 via `uv`. This isn't a web app — it's a local
+  daemon plus a native Qt overlay (PySide6), and Python is the shortest path to
+  all of it: `faster-whisper` is Python-native, `parec`/`xprop`/`/proc` are
+  subprocess calls, and the hotkey command is a thin CLI the KDE shortcut
+  invokes. One package, `pushnote`, exposing the daemon and a CLI.
+- **Alternatives considered:** Rust (single binary, `whisper-rs`, overlay via
+  egui or Tauri) — the only serious contender, but it adds build effort and
+  lags on STT bindings; C++/Qt — native and fast, more ceremony than this
+  needs; Go — weak native GUI story and immature Whisper bindings. If hotkey
+  startup latency ever matters, the CLI client can be swapped for a tiny Rust
+  binary without touching the daemon (IPC is a unix socket).
 - **Daemon:** `pushnote daemon` (systemd user service). Owns audio capture,
   STT model, preview window, router, outbox. Listens on
   `$XDG_RUNTIME_DIR/pushnote.sock`.
