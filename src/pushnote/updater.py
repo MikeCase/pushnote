@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import __version__
+from . import __version__, paths
 
 log = logging.getLogger("pushnote.updater")
 
@@ -212,12 +212,83 @@ def _parse_assets(raw_assets: object) -> list[dict]:
     return assets
 
 
+PLATFORM_WINDOWS = "windows"
+PLATFORM_LINUX = "linux"
+
+ASSETS_PENDING_ERROR = "release assets are not ready yet"
+
+
+def _platform_name(platform: str | None = None) -> str:
+    """Normalise an injected platform ("win32", "windows", "linux") for asset checks."""
+    raw = platform.strip().lower() if isinstance(platform, str) else ""
+    if not raw:
+        return PLATFORM_WINDOWS if paths.is_windows() else PLATFORM_LINUX
+    if raw.startswith("win"):
+        return PLATFORM_WINDOWS
+    return PLATFORM_LINUX
+
+
+def _tag_version(tag: str) -> str:
+    text = tag.strip()
+    if text[:1] in ("v", "V"):
+        return text[1:]
+    return text
+
+
+def required_assets(tag: str, platform: str | None = None) -> list[str]:
+    """Asset names a release must publish before it is installable on ``platform``.
+
+    The release workflow creates the GitHub release from the Linux job before
+    the Windows job uploads its files, so a newer tag can exist while one
+    platform's assets are still missing.
+    """
+    version = _tag_version(tag)
+    if _platform_name(platform) == PLATFORM_WINDOWS:
+        return [WINDOWS_SETUP_TEMPLATE.format(version=version), CHECKSUM_WINDOWS_ASSET]
+    return [
+        LINUX_TARBALL_ASSET,
+        LINUX_DEB_TEMPLATE.format(version=version),
+        CHECKSUM_LINUX_ASSET,
+    ]
+
+
+def _asset_names(assets: object) -> set[str]:
+    names: set[str] = set()
+    if not isinstance(assets, (list, tuple)):
+        return names
+    for asset in assets:
+        name = asset.get("name") if isinstance(asset, dict) else asset
+        if isinstance(name, str) and name:
+            names.add(name.lower())
+    return names
+
+
+def missing_assets(tag: str, assets: object, platform: str | None = None) -> list[str]:
+    """Required asset names missing from ``assets`` (case-insensitive compare)."""
+    present = _asset_names(assets)
+    return [
+        name for name in required_assets(tag, platform) if name.lower() not in present
+    ]
+
+
+def assets_ready(tag: str, assets: object, platform: str | None = None) -> bool:
+    """True when the release for ``tag`` has every asset this platform needs."""
+    return not missing_assets(tag, assets, platform)
+
+
 def check_for_update(
     current_version: str = __version__,
     opener: Callable | None = None,
     timeout: float = DEFAULT_TIMEOUT,
+    platform: str | None = None,
 ) -> dict:
-    """Query the latest GitHub release; never raises."""
+    """Query the latest GitHub release; never raises.
+
+    A newer tag only counts as an available update once this platform's assets
+    (and its checksum file) are in the release. While they are still missing —
+    the release is published before the Windows job uploads its files —
+    ``has_update`` is false and ``pending`` is true.
+    """
     checked_at = _iso_now()
     try:
         resp = _open_url(
@@ -238,11 +309,14 @@ def check_for_update(
         if not isinstance(html_url, str) or not html_url.strip():
             html_url = f"{RELEASES_URL}/tag/{tag}"
         assets = _parse_assets(data.get("assets"))
+        newer = is_newer(tag, current_version)
+        ready = newer and assets_ready(tag, assets, platform)
         return {
             "ok": True,
             "current": current_version,
             "latest": tag,
-            "has_update": is_newer(tag, current_version),
+            "has_update": ready,
+            "pending": bool(newer and not ready),
             "release_url": html_url,
             "checked_at": checked_at,
             "assets": assets,
@@ -433,13 +507,6 @@ def download_release_asset(
 # ---------------------------------------------------------------------------
 # install
 # ---------------------------------------------------------------------------
-
-
-def _tag_version(tag: str) -> str:
-    text = tag.strip()
-    if text[:1] in ("v", "V"):
-        return text[1:]
-    return text
 
 
 def _has_asset(update: dict, asset_name: str) -> bool:
@@ -670,6 +737,8 @@ def install_update(
                 "ok": False,
                 "error": short_error(update.get("error") or "update check failed"),
             }
+        if update.get("pending"):
+            return {"ok": False, "error": ASSETS_PENDING_ERROR}
         if not update.get("has_update"):
             return {"ok": False, "error": "up to date"}
         tag = update.get("latest")
@@ -679,9 +748,15 @@ def install_update(
         if not parse_version(tag):
             return {"ok": False, "error": f"unrecognised release tag: {tag}"}
         version = _tag_version(tag)
-        plat = platform or sys.platform
+        plat = _platform_name(platform)
+        missing = missing_assets(tag, update.get("assets"), plat)
+        if missing:
+            return {
+                "ok": False,
+                "error": f"{ASSETS_PENDING_ERROR} (missing: {', '.join(missing)})",
+            }
         home_path = Path(home).expanduser() if home is not None else Path.home()
-        if plat.startswith("win"):
+        if plat == PLATFORM_WINDOWS:
             return _install_windows(
                 update,
                 tag,
@@ -712,6 +787,7 @@ __all__ = [
     "API_LATEST_RELEASE_URL",
     "GITHUB_REPO",
     "UpdateError",
+    "assets_ready",
     "check_for_update",
     "detect_deb_install",
     "download_release_asset",
@@ -719,8 +795,10 @@ __all__ = [
     "fetch_checksums",
     "install_update",
     "is_newer",
+    "missing_assets",
     "parse_checksums",
     "parse_version",
+    "required_assets",
     "short_error",
     "spawn_installer",
 ]

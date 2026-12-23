@@ -334,6 +334,7 @@ fn fixture_update(has_update: bool) -> UpdateInfo {
         current: "0.2.2".into(),
         latest: latest.into(),
         has_update,
+        pending: false,
         release_url: format!("https://github.com/MikeCase/pushnote/releases/tag/{latest}"),
         checked_at: "2026-12-23T14:05:07-06:00".into(),
     }

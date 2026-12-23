@@ -781,10 +781,11 @@ class Daemon:
             self._update = result
         if result.get("ok"):
             self.log.info(
-                "update check current=%s latest=%s has_update=%s",
+                "update check current=%s latest=%s has_update=%s pending=%s",
                 result.get("current"),
                 result.get("latest"),
                 result.get("has_update"),
+                result.get("pending"),
             )
         else:
             self.log.warning("update check failed: %s", result.get("error"))
@@ -799,6 +800,8 @@ class Daemon:
         with self._update_lock:
             update = self._update
         if isinstance(update, dict) and update.get("ok"):
+            if update.get("pending"):
+                return {"ok": False, "error": updater.ASSETS_PENDING_ERROR}
             if not update.get("has_update"):
                 return {"ok": False, "error": "up to date"}
         else:
@@ -808,6 +811,8 @@ class Daemon:
                     "ok": False,
                     "error": update.get("error") or "update check failed",
                 }
+            if update.get("pending"):
+                return {"ok": False, "error": updater.ASSETS_PENDING_ERROR}
             if not update.get("has_update"):
                 return {"ok": False, "error": "up to date"}
         installer = self._update_installer or updater.install_update

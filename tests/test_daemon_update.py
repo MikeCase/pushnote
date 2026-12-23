@@ -68,12 +68,13 @@ def wait_until(predicate, timeout=2.0):
     return predicate()
 
 
-def update_result(tag="v0.2.3", has_update=True, **extra):
+def update_result(tag="v0.2.3", has_update=True, pending=False, **extra):
     result = {
         "ok": True,
         "current": __version__,
         "latest": tag,
         "has_update": has_update,
+        "pending": pending,
         "release_url": f"https://github.com/MikeCase/pushnote/releases/tag/{tag}",
         "checked_at": "2026-12-23T12:00:00-06:00",
         "assets": [],
@@ -205,6 +206,34 @@ def test_update_install_cached_up_to_date_is_rejected_without_network(tmp_path):
         resp = daemon._handle_request({"cmd": "update.install"})
         assert resp == {"ok": False, "error": "up to date"}
         assert len(calls) == 1
+    finally:
+        daemon.stop()
+
+
+def test_update_install_cached_pending_is_rejected_without_network(tmp_path):
+    calls = []
+
+    def checker(version):
+        calls.append(version)
+        return update_result(has_update=False, pending=True)
+
+    def installer(update):
+        raise AssertionError("installer must not run")
+
+    daemon = make_daemon(tmp_path, update_checker=checker, update_installer=installer)
+    try:
+        checked = daemon._handle_request({"cmd": "update.check"})
+        assert checked["pending"] is True
+        assert checked["has_update"] is False
+        resp = daemon._handle_request({"cmd": "update.install"})
+        assert resp == {"ok": False, "error": "release assets are not ready yet"}
+        assert len(calls) == 1
+
+        # With no cache the fresh check reports pending too, and still refuses to install.
+        daemon._update = None
+        resp = daemon._handle_request({"cmd": "update.install"})
+        assert resp == {"ok": False, "error": "release assets are not ready yet"}
+        assert len(calls) == 2
     finally:
         daemon.stop()
 

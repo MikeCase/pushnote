@@ -126,6 +126,9 @@ pub struct UpdateInfo {
     /// The latest release tag, for example `v0.2.3`.
     pub latest: String,
     pub has_update: bool,
+    /// A newer tag exists, but this platform's release assets aren't published yet (the
+    /// release is created before the Windows job uploads its files). Never installable.
+    pub pending: bool,
     /// The release's GitHub page.
     pub release_url: String,
     /// When the daemon ran the check (ISO 8601 with its local offset), or empty.
@@ -184,6 +187,7 @@ fn update_info_from(value: &Value) -> UpdateInfo {
             .get("has_update")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        pending: bool_field(value, "pending"),
         release_url: text(value, "release_url"),
         checked_at: text(value, "checked_at"),
     }
@@ -1424,6 +1428,7 @@ mod tests {
         let info = sparse.update.expect("update").expect("ok");
         assert_eq!(info.latest, "v0.2.4");
         assert!(!info.has_update);
+        assert!(!info.pending, "a missing pending field defaults to false");
         assert!(info.current.is_empty() && info.release_url.is_empty());
         // Not an ok reply at all is not a reachable daemon.
         assert!(DaemonStatus::from_reply(&json!({"ok": false, "error": "nope"})).is_none());
@@ -1453,6 +1458,25 @@ mod tests {
         }))
         .expect("checked");
         assert!(!up_to_date.has_update);
+        assert!(!up_to_date.pending);
+        // The release exists but this platform's assets are still uploading.
+        let pending = check_from_reply(&json!({
+            "ok": true,
+            "current": "0.2.2",
+            "latest": "v0.2.5",
+            "has_update": false,
+            "pending": true,
+            "release_url": "https://github.com/MikeCase/pushnote/releases/tag/v0.2.5",
+            "checked_at": "2026-12-23T14:05:07-06:00",
+            "assets": [{"name": "pushnote-linux-x86_64.tar.gz"}],
+        }))
+        .expect("checked");
+        assert!(!pending.has_update);
+        assert!(pending.pending);
+        assert_eq!(pending.latest, "v0.2.5");
+        // Lenient: a non-bool pending reads as false.
+        let odd = check_from_reply(&json!({"ok": true, "pending": "yes"})).expect("ok");
+        assert!(!odd.pending);
         assert_eq!(
             check_from_reply(&json!({
                 "ok": false,
@@ -1541,6 +1565,7 @@ mod tests {
             current: "0.2.2".into(),
             latest: latest.into(),
             has_update,
+            pending: false,
             release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
             checked_at: "2026-12-23T14:05:07-06:00".into(),
         };
@@ -1567,9 +1592,13 @@ mod tests {
             Some("Update available: v0.2.3…")
         );
 
-        // Up to date, a failed check, or no report at all leaves the menu as it was.
+        // Up to date, still publishing, a failed check, or no report at all leaves the menu
+        // as it was.
+        let mut publishing = info(false, "v0.2.3");
+        publishing.pending = true;
         for quiet in [
             status_with(Some(Ok(info(false, "v0.2.2")))),
+            status_with(Some(Ok(publishing))),
             status_with(Some(Err("network error".into()))),
             status_with(None),
             DaemonStatus::default(),

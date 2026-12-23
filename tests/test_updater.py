@@ -14,6 +14,7 @@ from pushnote import __version__, updater
 from pushnote.updater import (
     API_LATEST_RELEASE_URL,
     UpdateError,
+    assets_ready,
     check_for_update,
     detect_deb_install,
     download_release_asset,
@@ -22,6 +23,7 @@ from pushnote.updater import (
     is_newer,
     parse_checksums,
     parse_version,
+    required_assets,
     spawn_installer,
 )
 
@@ -170,13 +172,45 @@ def test_check_headers_identify_pushnote():
 # ---------------------------------------------------------------------------
 
 
+def test_required_assets_and_assets_ready_per_platform():
+    assert required_assets("v0.2.5", "windows") == [
+        "Pushnote-Setup-0.2.5.exe",
+        "SHA256SUMS-windows",
+    ]
+    assert required_assets("0.2.5", "win32") == [
+        "Pushnote-Setup-0.2.5.exe",
+        "SHA256SUMS-windows",
+    ]
+    assert required_assets("v0.2.5", "linux") == [
+        "pushnote-linux-x86_64.tar.gz",
+        "pushnote_0.2.5_amd64.deb",
+        "SHA256SUMS",
+    ]
+    # Case-insensitive names, and plain strings work as well as parsed asset dicts.
+    windows = [{"name": "pushnote-setup-0.2.5.EXE"}, {"name": "sha256sums-windows"}]
+    assert assets_ready("v0.2.5", windows, "windows") is True
+    assert assets_ready("v0.2.5", [], "windows") is False
+    assert assets_ready("v0.2.5", ["pushnote-linux-x86_64.tar.gz"], "windows") is False
+    linux = [
+        {"name": "pushnote-linux-x86_64.tar.gz"},
+        {"name": "pushnote_0.2.5_amd64.deb"},
+        {"name": "SHA256SUMS"},
+    ]
+    assert assets_ready("v0.2.5", linux, "linux") is True
+    assert assets_ready("v0.2.5", linux[:2], "linux") is False, "checksum missing"
+    assert assets_ready("v0.2.5", linux[:1] + linux[2:], "linux") is False, (
+        "deb missing"
+    )
+
+
 def test_check_for_update_has_update():
     opener = FakeOpener({API_LATEST_RELEASE_URL: release_payload()})
-    result = check_for_update("0.2.2", opener=opener)
+    result = check_for_update("0.2.2", opener=opener, platform="windows")
     assert result["ok"] is True
     assert result["current"] == "0.2.2"
     assert result["latest"] == "v0.2.3"
     assert result["has_update"] is True
+    assert result["pending"] is False
     assert result["release_url"] == f"https://github.com/{REPO}/releases/tag/v0.2.3"
     assert result["assets"][0] == {
         "name": "Pushnote-Setup-0.2.3.exe",
@@ -198,6 +232,130 @@ def test_check_for_update_up_to_date():
     assert result["ok"] is True
     assert result["latest"] == "v0.2.2"
     assert result["has_update"] is False
+    assert result["pending"] is False
+
+
+def test_check_for_update_older_tag_is_not_pending():
+    opener = FakeOpener(
+        {API_LATEST_RELEASE_URL: release_payload(tag="v0.2.1", assets=[])}
+    )
+    result = check_for_update("0.2.2", opener=opener)
+    assert result["ok"] is True
+    assert result["has_update"] is False
+    assert result["pending"] is False
+
+
+def test_check_for_update_windows_ready_with_new_tag():
+    assets = [
+        {
+            "name": "Pushnote-Setup-0.2.5.exe",
+            "browser_download_url": "https://example.test/setup-0.2.5.exe",
+            "size": 123,
+        },
+        {
+            "name": "SHA256SUMS-windows",
+            "browser_download_url": "https://example.test/SHA256SUMS-windows",
+            "size": 100,
+        },
+    ]
+    opener = FakeOpener(
+        {API_LATEST_RELEASE_URL: release_payload(tag="v0.2.5", assets=assets)}
+    )
+    result = check_for_update("0.2.2", opener=opener, platform="windows")
+    assert result["ok"] is True
+    assert result["current"] == "0.2.2"
+    assert result["latest"] == "v0.2.5"
+    assert result["has_update"] is True
+    assert result["pending"] is False
+    assert result["release_url"] == f"https://github.com/{REPO}/releases/tag/v0.2.5"
+    assert "checked_at" in result
+    assert [a["name"] for a in result["assets"]] == [
+        "Pushnote-Setup-0.2.5.exe",
+        "SHA256SUMS-windows",
+    ]
+
+
+def test_check_for_update_pending_when_windows_assets_missing():
+    # The release workflow publishes the GitHub release from the Linux job before the
+    # Windows job uploads its assets: the tag is newer but only Linux files exist.
+    assets = [
+        {
+            "name": "pushnote-linux-x86_64.tar.gz",
+            "browser_download_url": "https://example.test/linux.tar.gz",
+            "size": 321,
+        },
+        {
+            "name": "pushnote_0.2.5_amd64.deb",
+            "browser_download_url": "https://example.test/pushnote.deb",
+            "size": 789,
+        },
+        {
+            "name": "SHA256SUMS",
+            "browser_download_url": "https://example.test/SHA256SUMS",
+            "size": 90,
+        },
+    ]
+    opener = FakeOpener(
+        {API_LATEST_RELEASE_URL: release_payload(tag="v0.2.5", assets=assets)}
+    )
+    result = check_for_update("0.2.2", opener=opener, platform="windows")
+    assert result["ok"] is True
+    assert result["current"] == "0.2.2"
+    assert result["latest"] == "v0.2.5"
+    assert result["has_update"] is False
+    assert result["pending"] is True
+    assert result["release_url"] == f"https://github.com/{REPO}/releases/tag/v0.2.5"
+    assert "checked_at" in result
+    assert len(result["assets"]) == 3
+
+    # Only the installer uploaded, checksum file still missing: still pending.
+    opener = FakeOpener(
+        {
+            API_LATEST_RELEASE_URL: release_payload(
+                tag="v0.2.5",
+                assets=[
+                    {
+                        "name": "Pushnote-Setup-0.2.5.exe",
+                        "url": "https://example.test/setup.exe",
+                    }
+                ],
+            )
+        }
+    )
+    result = check_for_update("0.2.2", opener=opener, platform="windows")
+    assert result["has_update"] is False
+    assert result["pending"] is True
+
+
+def test_check_for_update_linux_ready_and_pending():
+    assets = [
+        {
+            "name": "pushnote-linux-x86_64.tar.gz",
+            "url": "https://example.test/linux.tar.gz",
+        },
+        {
+            "name": "pushnote_0.2.5_amd64.deb",
+            "url": "https://example.test/pushnote.deb",
+        },
+        {"name": "SHA256SUMS", "url": "https://example.test/SHA256SUMS"},
+    ]
+    opener = FakeOpener(
+        {API_LATEST_RELEASE_URL: release_payload(tag="v0.2.5", assets=assets)}
+    )
+    result = check_for_update("0.2.2", opener=opener, platform="linux")
+    assert result["ok"] is True
+    assert result["latest"] == "v0.2.5"
+    assert result["has_update"] is True
+    assert result["pending"] is False
+
+    # Missing the .deb (or the checksum file) keeps the update pending on Linux.
+    for subset in (assets[:1] + assets[2:], assets[:2]):
+        opener = FakeOpener(
+            {API_LATEST_RELEASE_URL: release_payload(tag="v0.2.5", assets=subset)}
+        )
+        result = check_for_update("0.2.2", opener=opener, platform="linux")
+        assert result["has_update"] is False
+        assert result["pending"] is True
 
 
 def test_check_for_update_falls_back_to_constructed_release_url():
@@ -456,6 +614,55 @@ def test_install_update_rejects_up_to_date_and_failed_checks():
     assert install_update({})["ok"] is False
 
 
+def test_install_update_refuses_pending_release(tmp_path):
+    pending = {
+        "ok": True,
+        "current": "0.2.2",
+        "latest": "v0.2.5",
+        "has_update": False,
+        "pending": True,
+        "release_url": f"https://github.com/{REPO}/releases/tag/v0.2.5",
+        "checked_at": "2026-12-23T12:00:00-06:00",
+        "assets": [
+            {
+                "name": "pushnote-linux-x86_64.tar.gz",
+                "url": "https://example.test/linux.tar.gz",
+                "size": 1,
+            }
+        ],
+    }
+    for platform in ("win32", "linux"):
+        result = install_update(pending, platform=platform, localappdata=tmp_path)
+        assert result == {"ok": False, "error": "release assets are not ready yet"}
+    assert not (tmp_path / "pushnote").exists()
+
+
+def test_install_update_refuses_missing_platform_assets(tmp_path):
+    # A check result that claims an update without the platform's assets (or checksum
+    # file) must not start a download.
+    update = {
+        "ok": True,
+        "has_update": True,
+        "latest": "v0.2.5",
+        "assets": [
+            {
+                "name": "Pushnote-Setup-0.2.5.exe",
+                "url": "https://example.test/setup.exe",
+                "size": 1,
+            }
+        ],
+    }
+    result = install_update(update, platform="win32", localappdata=tmp_path)
+    assert result["ok"] is False
+    assert "not ready" in result["error"]
+    assert "SHA256SUMS-windows" in result["error"]
+
+    result = install_update(update, platform="linux", home=tmp_path, is_deb=False)
+    assert result["ok"] is False
+    assert "not ready" in result["error"]
+    assert "pushnote-linux-x86_64.tar.gz" in result["error"]
+
+
 def test_install_update_windows_downloads_verifies_and_spawns(tmp_path):
     exe = b"setup-exe-bytes"
     sums = f"{sha(exe)}  Pushnote-Setup-0.2.3.exe\n"
@@ -524,7 +731,7 @@ def test_install_update_windows_checksum_mismatch_does_not_spawn(tmp_path):
     assert not list((tmp_path / "pushnote" / "updates").glob("*.exe"))
 
 
-def test_install_update_windows_without_checksum_file_still_downloads(tmp_path):
+def test_install_update_windows_without_checksum_file_is_pending(tmp_path):
     exe = b"no-sums-available"
     update = make_update(
         assets=[
@@ -535,6 +742,7 @@ def test_install_update_windows_without_checksum_file_still_downloads(tmp_path):
             }
         ]
     )
+    assert update["pending"] is True
     opener = FakeOpener({"https://example.test/setup.exe": exe})
     calls = []
     result = install_update(
@@ -545,26 +753,56 @@ def test_install_update_windows_without_checksum_file_still_downloads(tmp_path):
         spawner=lambda argv, **kwargs: calls.append(argv),
         spawn_delay=0,
     )
-    assert result["ok"] is True
-    assert len(calls) == 1
+    assert result == {"ok": False, "error": "release assets are not ready yet"}
+    assert calls == []
+    assert opener.calls == []
 
 
-def test_install_update_windows_missing_setup_asset(tmp_path):
+def test_download_checked_without_published_checksum_file_skips_verification(tmp_path):
+    # The install path only runs for a ready release, but a hand-built update with no
+    # checksum asset listed still downloads unverified rather than failing.
+    exe = b"no-sums-available"
     update = make_update(
         assets=[
             {
+                "name": "Pushnote-Setup-0.2.3.exe",
+                "browser_download_url": "https://example.test/setup.exe",
+                "size": len(exe),
+            }
+        ]
+    )
+    dest = tmp_path / "setup.exe"
+    got = updater._download_checked(
+        update,
+        "Pushnote-Setup-0.2.3.exe",
+        dest,
+        opener=FakeOpener({"https://example.test/setup.exe": exe}),
+        timeout=updater.DEFAULT_TIMEOUT,
+    )
+    assert got == dest
+    assert dest.read_bytes() == exe
+
+
+def test_install_update_windows_missing_setup_asset(tmp_path):
+    update = {
+        "ok": True,
+        "has_update": True,
+        "latest": "v0.2.3",
+        "assets": [
+            {
                 "name": "pushnote-windows-x86_64.zip",
-                "browser_download_url": "https://example.test/win.zip",
+                "url": "https://example.test/win.zip",
                 "size": 1,
             }
         ],
-    )
+    }
     result = install_update(
         update, platform="win32", localappdata=tmp_path, spawn_delay=0
     )
     assert result["ok"] is False
-    assert "asset not found" in result["error"]
+    assert "not ready" in result["error"]
     assert "Pushnote-Setup-0.2.3.exe" in result["error"]
+    assert "SHA256SUMS-windows" in result["error"]
 
 
 def test_install_update_linux_deb_downloads_and_returns_command(tmp_path):
@@ -649,18 +887,23 @@ def test_install_update_linux_checksum_mismatch(tmp_path):
 
 
 def test_install_update_linux_deb_missing_asset(tmp_path):
-    update = make_update(
-        assets=[
+    update = {
+        "ok": True,
+        "has_update": True,
+        "latest": "v0.2.3",
+        "assets": [
             {
                 "name": "pushnote-linux-x86_64.tar.gz",
-                "browser_download_url": "https://example.test/linux.tar.gz",
+                "url": "https://example.test/linux.tar.gz",
                 "size": 1,
             }
-        ]
-    )
+        ],
+    }
     result = install_update(update, platform="linux", home=tmp_path, is_deb=True)
     assert result["ok"] is False
-    assert "asset not found" in result["error"]
+    assert "not ready" in result["error"]
+    assert "pushnote_0.2.3_amd64.deb" in result["error"]
+    assert "SHA256SUMS" in result["error"]
 
 
 def test_install_update_rejects_unparsable_tag():

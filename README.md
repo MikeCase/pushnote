@@ -451,6 +451,16 @@ Settings → **Updates** shows the current version, the latest release tag and
 when it was last checked, with **Check now** and the install action when a
 newer release exists.
 
+An update only counts as available once the release has the files this
+platform needs: `Pushnote-Setup-<version>.exe` and `SHA256SUMS-windows` on
+Windows, or `pushnote-linux-x86_64.tar.gz`, `pushnote_<version>_amd64.deb` and
+`SHA256SUMS` on Linux. The release workflow publishes the GitHub release from
+the Linux job before the Windows job uploads its files, so for a while a newer
+tag exists without Windows downloads. The check result then says
+`has_update: false` with `pending: true`, and Settings shows that the release
+is still being published instead of offering an install. Check again in a few
+minutes.
+
 - **Windows:** **Install** downloads `Pushnote-Setup-<version>.exe` to
   `%LOCALAPPDATA%\pushnote\updates\`, verifies its SHA-256 against the
   release's `SHA256SUMS-windows` asset when present, then launches the

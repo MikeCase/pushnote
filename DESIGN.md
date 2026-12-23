@@ -365,7 +365,16 @@ URL. Optional later: tag captures `voice` so they're filterable.
   background worker checks on start then every 24 h when
   `[updates] auto_check` is true, caching the result in memory; `status`
   carries `update` (`null` before the first check), and synchronous
-  `update.check` / `update.install` IPC commands drive Settings. Windows
+  `update.check` / `update.install` IPC commands drive Settings. A newer tag
+  only sets `has_update` once the platform's assets are in the release:
+  `Pushnote-Setup-<version>.exe` + `SHA256SUMS-windows` for Windows, or
+  `pushnote-linux-x86_64.tar.gz` + `pushnote_<version>_amd64.deb` +
+  `SHA256SUMS` for Linux (asset names compare case-insensitively). The release
+  workflow creates the GitHub release from the Linux job before the Windows job
+  uploads, so a newer tag without this platform's files returns
+  `has_update: false, pending: true`; the Updates pane says the release is
+  still being published and `update.install` refuses with "release assets are
+  not ready yet". Windows
   downloads `Pushnote-Setup-<version>.exe` to `%LOCALAPPDATA%\pushnote\updates`,
   verifies `SHA256SUMS-windows` when present, and spawns it detached with
   `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` after the IPC reply. Linux

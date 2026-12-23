@@ -1544,6 +1544,40 @@ fn install_done_line(key: &'static str, label: String) -> El {
         )
 }
 
+/// The "Latest release" row's wording for a finished check: (headline, description).
+/// A newer tag whose platform assets aren't published yet reads as still being published,
+/// never as up to date.
+fn update_check_text(info: &crate::model::UpdateInfo, fallback_current: &str) -> (String, String) {
+    let current = if info.current.is_empty() {
+        fallback_current.to_owned()
+    } else {
+        version_label(&info.current)
+    };
+    let (headline, mut desc) = if info.has_update {
+        (
+            format!("Update available: {}", version_label(&info.latest)),
+            format!("You're on {current}."),
+        )
+    } else if info.pending {
+        (
+            format!(
+                "Update {} is still being published",
+                version_label(&info.latest)
+            ),
+            "The release is up but this platform's download isn't ready yet — check again in a few minutes.".to_owned(),
+        )
+    } else {
+        (
+            format!("You're up to date ({current})"),
+            "That's the latest release on GitHub.".to_owned(),
+        )
+    };
+    if let Some(at) = checked_at_text(&info.checked_at) {
+        desc.push_str(&format!(" Checked {at}."));
+    }
+    (headline, desc)
+}
+
 /// The "Latest release" row: (headline, description, error) for the current check state.
 fn update_status(s: &State) -> (El, Option<String>, Option<String>) {
     if s.updates.checking {
@@ -1569,40 +1603,13 @@ fn update_status(s: &State) -> (El, Option<String>, Option<String>) {
             None,
         ),
         Some(Ok(info)) => {
-            let current = if info.current.is_empty() {
-                s.current_version()
+            let (headline, desc) = update_check_text(info, &s.current_version());
+            let ink = if info.pending && !info.has_update {
+                t::ink_soft()
             } else {
-                version_label(&info.current)
+                t::ink()
             };
-            let mut desc = if info.has_update {
-                format!("You're on {current}.")
-            } else {
-                "That's the latest release on GitHub.".to_owned()
-            };
-            if let Some(at) = checked_at_text(&info.checked_at) {
-                desc.push_str(&format!(" Checked {at}."));
-            }
-            if info.has_update {
-                (
-                    update_headline(
-                        t::amber(),
-                        format!("Update available: {}", version_label(&info.latest)),
-                        t::ink(),
-                    ),
-                    Some(desc),
-                    None,
-                )
-            } else {
-                (
-                    update_headline(
-                        t::amber(),
-                        format!("You're up to date ({current})"),
-                        t::ink(),
-                    ),
-                    Some(desc),
-                    None,
-                )
-            }
+            (update_headline(t::amber(), headline, ink), Some(desc), None)
         }
         Some(Err(error)) => (
             update_headline(t::error(), "Couldn't check for updates".into(), t::ink()),
@@ -1910,7 +1917,20 @@ mod tests {
             current: "0.2.2".into(),
             latest: if has_update { "v0.2.3" } else { "v0.2.2" }.into(),
             has_update,
+            pending: false,
             release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
+            checked_at: "2026-12-23T14:05:07-06:00".into(),
+        }
+    }
+
+    /// A newer tag whose platform assets aren't published yet.
+    fn pending_info() -> UpdateInfo {
+        UpdateInfo {
+            current: "0.2.2".into(),
+            latest: "v0.2.5".into(),
+            has_update: false,
+            pending: true,
+            release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.5".into(),
             checked_at: "2026-12-23T14:05:07-06:00".into(),
         }
     }
@@ -1933,6 +1953,14 @@ mod tests {
 
         let state = updates_state(Some(Ok(update_info(false))));
         let _ = pane(&state);
+
+        // Still publishing: no Install card (has_update is false), just the status row.
+        let pending_state = updates_state(Some(Ok(pending_info())));
+        let _ = pane(&pending_state);
+        assert!(
+            install_section(&pending_state).is_none(),
+            "nothing to install while the release is still being published"
+        );
 
         let mut state = updates_state(Some(Ok(update_info(true))));
         let _ = pane(&state);
@@ -1969,6 +1997,45 @@ mod tests {
 
         let state = updates_state(Some(Err("network error: timed out".into())));
         let _ = pane(&state);
+    }
+
+    #[test]
+    fn update_status_text_distinguishes_pending_from_up_to_date() {
+        let pending = update_check_text(&pending_info(), "v0.2.2");
+        assert_eq!(pending.0, "Update v0.2.5 is still being published");
+        assert_eq!(
+            pending.1,
+            "The release is up but this platform's download isn't ready yet — check again in a few minutes. Checked 2026-12-23 14:05."
+        );
+        assert!(
+            !pending.0.contains("up to date") && !pending.1.contains("latest release"),
+            "pending must not read as up to date: {pending:?}"
+        );
+
+        let current = update_info(false);
+        let up_to_date = update_check_text(&current, "v0.2.2");
+        assert_eq!(up_to_date.0, "You're up to date (v0.2.2)");
+        assert_eq!(
+            up_to_date.1,
+            "That's the latest release on GitHub. Checked 2026-12-23 14:05."
+        );
+
+        let available = update_check_text(&update_info(true), "v0.2.2");
+        assert_eq!(available.0, "Update available: v0.2.3");
+        assert_eq!(available.1, "You're on v0.2.2. Checked 2026-12-23 14:05.");
+
+        // An empty current falls back to the pane's version, and a missing tag reads unknown.
+        let bare = UpdateInfo {
+            latest: String::new(),
+            pending: true,
+            current: String::new(),
+            has_update: false,
+            release_url: String::new(),
+            checked_at: String::new(),
+        };
+        let bare_text = update_check_text(&bare, "v0.2.2");
+        assert_eq!(bare_text.0, "Update unknown is still being published");
+        assert!(!bare_text.1.contains("Checked"));
     }
 
     #[test]

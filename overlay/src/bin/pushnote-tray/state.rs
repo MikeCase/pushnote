@@ -532,7 +532,10 @@ impl State {
         if let Ok(new) = &result {
             let same_release = matches!(
                 &self.updates.result,
-                Some(Ok(old)) if old.latest == new.latest && old.has_update == new.has_update
+                Some(Ok(old))
+                    if old.latest == new.latest
+                        && old.has_update == new.has_update
+                        && old.pending == new.pending
             );
             if !same_release && !self.updates.installing {
                 self.updates.install = None;
@@ -1177,6 +1180,7 @@ mod tests {
             current: "0.2.2".into(),
             latest: latest.into(),
             has_update,
+            pending: false,
             release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
             checked_at: "2026-12-23T14:05:07-06:00".into(),
         }
@@ -1334,6 +1338,39 @@ mod tests {
         state.set_update_link_error(Some("boom".into()));
         state.set_update_link_error(None);
         assert!(state.updates.link_error.is_none());
+    }
+
+    #[test]
+    fn pending_release_is_not_installable_until_its_assets_arrive() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+
+        let mut pending = update_info(false, "v0.2.5");
+        pending.pending = true;
+        state.on_status(status_with(Some(Ok(pending.clone()))));
+        let info = state.update_info().expect("check result");
+        assert!(info.pending && !info.has_update);
+        assert!(
+            !state.update_available(),
+            "a pending release is not an available update"
+        );
+        state.request_install();
+        assert!(rx.try_recv().is_err(), "nothing to install while pending");
+
+        // The next check finds the platform's assets: now it is installable.
+        state.on_update_result(Ok(update_info(true, "v0.2.5")));
+        assert!(state.update_available());
+        assert!(!state.update_info().unwrap().pending);
+        state.request_install();
+        assert!(matches!(rx.try_recv(), Ok(Job::InstallUpdate)));
+
+        // Back to pending (for example after another manual check): the install state is
+        // dropped because the release state changed.
+        state.on_install_result(Err("release assets are not ready yet".into()));
+        state.on_update_result(Ok(pending));
+        assert!(!state.update_available());
+        assert!(state.updates.install.is_none());
     }
 
     #[test]
