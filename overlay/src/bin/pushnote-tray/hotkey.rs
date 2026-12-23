@@ -296,14 +296,19 @@ impl Accelerator {
 
 // Win32 modifier flags for RegisterHotKey (the numeric values are stable across Windows versions,
 // so the mapping is pure and unit-tested on every platform).
+#[cfg(any(windows, test))]
 pub const WIN_MOD_ALT: u32 = 0x0001;
+#[cfg(any(windows, test))]
 pub const WIN_MOD_CONTROL: u32 = 0x0002;
+#[cfg(any(windows, test))]
 pub const WIN_MOD_SHIFT: u32 = 0x0004;
+#[cfg(any(windows, test))]
 pub const WIN_MOD_WIN: u32 = 0x0008;
 /// Holding a hotkey doesn't repeat WM_HOTKEY (Windows 7+).
 #[cfg(windows)]
 pub const WIN_MOD_NOREPEAT: u32 = 0x4000;
 
+#[cfg(any(windows, test))]
 /// The Win32 `MOD_*` mask for an accelerator's modifiers.
 pub fn win_modifiers(mods: Mods) -> u32 {
     let mut mask = 0;
@@ -326,6 +331,7 @@ pub fn win_modifiers(mods: Mods) -> u32 {
 /// ASCII codes, named keys to their `VK_*` codes, and punctuation to the `VK_OEM_*` row.
 /// Anything else (for example a shifted symbol or a non-US character) returns `None` and is
 /// resolved with `VkKeyScanW` on Windows.
+#[cfg(any(windows, test))]
 pub fn vk_for_key(key: &str) -> Option<u32> {
     match key {
         "Space" => Some(0x20),
@@ -362,6 +368,7 @@ pub fn vk_for_key(key: &str) -> Option<u32> {
 }
 
 /// The US-layout `VK_OEM_*` code for a single punctuation character.
+#[cfg(any(windows, test))]
 fn vk_for_punctuation(c: char) -> Option<u32> {
     Some(match c {
         ';' => 0xBA,

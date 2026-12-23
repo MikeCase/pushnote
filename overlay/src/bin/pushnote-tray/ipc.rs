@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 const TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The daemon's TCP loopback port on Windows when `$PUSHNOTE_IPC_PORT` isn't set.
+#[cfg(any(windows, test))]
 pub const DEFAULT_IPC_PORT: u16 = 3946;
 
 // ---------------------------------------------------------------- Unix socket (Linux/macOS)
