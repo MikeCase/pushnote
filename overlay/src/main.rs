@@ -17,6 +17,11 @@
 //! a key, edit or press the card saves the text as-is (or discards if it is empty), so a
 //! forgotten preview never leaves the process hanging.
 
+// Release Windows builds are GUI-subsystem executables: no console window opens for the daemon's
+// preview card (closing such a window would abort the process). Debug builds keep the console
+// for Rune's headless tooling (`--snap`), tests and stdout diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod theme;
 mod view;
 

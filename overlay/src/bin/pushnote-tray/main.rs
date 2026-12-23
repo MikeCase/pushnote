@@ -8,6 +8,11 @@
 //! results into the app state, the tray menu and the recording overlay. The UI thread never
 //! blocks on the daemon.
 
+// Release Windows builds are GUI-subsystem executables: no console window opens for the tray (or
+// the Settings window it owns), and closing a console can't kill it. Debug builds keep the
+// console for Rune's headless tooling (`--snap`), tests and stderr diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[path = "../../theme.rs"]
 mod theme;
 
