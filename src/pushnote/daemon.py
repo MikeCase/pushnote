@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import ipc, paths
+from . import __version__, ipc, paths, updater
 from .audio import AudioRecorder
 from .config import (
     STT_COMPUTE_TYPES,
@@ -72,9 +72,20 @@ class Daemon:
         model_cache_dir: Path | str | None = None,
         model_downloader=None,
         bridge=None,
+        update_checker=None,
+        update_installer=None,
+        auto_update_check: bool = False,
     ):
         self.cfg = cfg
         self.log = logger or logging.getLogger("pushnote.daemon")
+        self._update_checker = update_checker
+        self._update_installer = update_installer
+        self._auto_update_check = bool(auto_update_check)
+        self._update: dict | None = None
+        self._update_lock = threading.Lock()
+        self._update_stop = threading.Event()
+        self._update_wake = threading.Event()
+        self._update_thread: threading.Thread | None = None
         try:
             load_plugins()
         except Exception as exc:  # noqa: BLE001
@@ -298,6 +309,7 @@ class Daemon:
         self._start_warmup()
         self._start_bridge()
         self._start_outbox_worker()
+        self._start_update_checker()
         try:
             self._accept_loop()
         finally:
@@ -309,6 +321,7 @@ class Daemon:
         self._start_warmup()
         self._start_bridge()
         self._start_outbox_worker()
+        self._start_update_checker()
 
         def run() -> None:
             try:
@@ -347,6 +360,7 @@ class Daemon:
                 pass
         self._stop_bridge()
         self._stop_outbox_worker()
+        self._stop_update_checker()
         self._thread = None
 
     def _start_bridge(self) -> None:
@@ -440,6 +454,10 @@ class Daemon:
             return self._handle_stt_models()
         if cmd == "stt.download":
             return self._handle_stt_download(req)
+        if cmd == "update.check":
+            return self._handle_update_check(req)
+        if cmd == "update.install":
+            return self._handle_update_install()
         if cmd == "ping":
             return {"ok": True, "pong": True}
         return {"ok": False, "error": f"unknown command: {cmd}"}
@@ -451,12 +469,15 @@ class Daemon:
     def _handle_status(self) -> dict:
         with self._lock:
             last = self._last
+        with self._update_lock:
+            update = self._update
         outbox_counts = self._safe_outbox_counts()
         return {
             "ok": True,
             "state": self.machine.state.value,
             "last": last,
             "outbox": outbox_counts,
+            "update": update,
         }
 
     def _safe_outbox_counts(self) -> dict[str, int]:
@@ -719,6 +740,7 @@ class Daemon:
                     self.log.exception("could not create new STT engine: %s", exc)
                     new_stt = None
             self._outbox_wake.set()
+            self._update_wake.set()
         if new_stt is not None:
             threading.Thread(
                 target=self._warm_engine,
@@ -739,6 +761,114 @@ class Daemon:
                 "backoff_s": list(new_cfg.outbox.backoff_s),
             },
         }
+
+    # ------------------------------------------------------------------
+    # update check / install
+    # ------------------------------------------------------------------
+
+    UPDATE_CHECK_INTERVAL_S = 24 * 3600
+
+    def run_update_check(self) -> dict:
+        """Run a synchronous update check, cache and return the result."""
+        checker = self._update_checker or updater.check_for_update
+        try:
+            result = checker(__version__)
+        except Exception as exc:  # noqa: BLE001
+            result = updater.error_result(exc)
+        if not isinstance(result, dict):
+            result = updater.error_result("invalid update check result")
+        with self._update_lock:
+            self._update = result
+        if result.get("ok"):
+            self.log.info(
+                "update check current=%s latest=%s has_update=%s",
+                result.get("current"),
+                result.get("latest"),
+                result.get("has_update"),
+            )
+        else:
+            self.log.warning("update check failed: %s", result.get("error"))
+        return result
+
+    def _handle_update_check(self, req: dict) -> dict:  # noqa: ARG002
+        result = self.run_update_check()
+        # Always a JSON object with top-level ok; check fields live alongside.
+        return result
+
+    def _handle_update_install(self) -> dict:
+        with self._update_lock:
+            update = self._update
+        if isinstance(update, dict) and update.get("ok"):
+            if not update.get("has_update"):
+                return {"ok": False, "error": "up to date"}
+        else:
+            update = self.run_update_check()
+            if not update.get("ok"):
+                return {
+                    "ok": False,
+                    "error": update.get("error") or "update check failed",
+                }
+            if not update.get("has_update"):
+                return {"ok": False, "error": "up to date"}
+        installer = self._update_installer or updater.install_update
+        try:
+            result = installer(update)
+        except Exception as exc:  # noqa: BLE001
+            self.log.exception("update install failed: %s", exc)
+            return {"ok": False, "error": updater.short_error(exc)}
+        if not isinstance(result, dict):
+            return {"ok": False, "error": "invalid install result"}
+        if result.get("ok"):
+            self.log.info(
+                "update install requested version=%s installing=%s downloaded=%s path=%s",
+                result.get("version"),
+                result.get("installing"),
+                result.get("downloaded"),
+                result.get("path"),
+            )
+        else:
+            self.log.warning("update install failed: %s", result.get("error"))
+        return result
+
+    def _start_update_checker(self) -> None:
+        if not self._auto_update_check:
+            return
+        if os.environ.get("PUSHNOTE_DISABLE_UPDATE_CHECK", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        ):
+            self.log.info("update checker disabled by PUSHNOTE_DISABLE_UPDATE_CHECK")
+            return
+        thread = self._update_thread
+        if thread is not None and thread.is_alive():
+            return
+        self._update_stop.clear()
+        self._update_wake.clear()
+        thread = threading.Thread(
+            target=self._update_loop, name="pushnote-updates", daemon=True
+        )
+        self._update_thread = thread
+        thread.start()
+
+    def _stop_update_checker(self) -> None:
+        self._update_stop.set()
+        self._update_wake.set()
+        thread = self._update_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+        self._update_thread = None
+
+    def _update_loop(self) -> None:
+        while not self._update_stop.is_set():
+            with self._lock:
+                enabled = bool(self.cfg.updates.auto_check)
+            if enabled:
+                self.run_update_check()
+            if self._update_stop.is_set():
+                break
+            self._update_wake.wait(self.UPDATE_CHECK_INTERVAL_S)
+            self._update_wake.clear()
 
     def _warm_engine(self, engine) -> None:
         try:

@@ -354,6 +354,9 @@ overlay_bin = ""                        # explicit path to pushnote-overlay
 poll_seconds = 2.0
 backoff_s = [5, 15, 60, 300, 900, 3600]
 
+[updates]
+auto_check = true                       # daily GitHub Release check; false disables
+
 [sinks.markdown]                        # the only default instance
 type = "markdown"
 label = "Markdown folder"
@@ -427,6 +430,40 @@ NVIDIA's own license terms (CUDA EULA / cuDNN license), not Pushnote's MIT
 license. Set `PUSHNOTE_CUDA_DLL_DIRS` (`;`-separated) to point at the DLL
 directories if they live somewhere else.
 
+## Updates
+
+Pushnote checks for new versions from GitHub Releases. The daemon runs one
+check in the background at startup and every 24 hours when
+`[updates] auto_check = true` (the default). Each check makes a single
+unauthenticated request to the GitHub Releases API for this repo — no
+identifiers, telemetry or notes leave the machine. Disable it with
+`[updates] auto_check = false` (Settings writes this) or
+`PUSHNOTE_DISABLE_UPDATE_CHECK=1` in the daemon's environment.
+
+Settings → **Updates** shows the current version, the latest release tag and
+when it was last checked, with **Check now** and the install action when a
+newer release exists.
+
+- **Windows:** **Install** downloads `Pushnote-Setup-<version>.exe` to
+  `%LOCALAPPDATA%\pushnote\updates\`, verifies its SHA-256 against the
+  release's `SHA256SUMS-windows` asset when present, then launches the
+  installer detached with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+  Pushnote restarts itself when the installer finishes.
+- **Linux (.deb install):** **Download** fetches
+  `pushnote_<version>_amd64.deb` into `~/Downloads/Pushnote/`, verifies it
+  against the release `SHA256SUMS` when present, and shows the command to
+  run: `sudo apt install <path>`. Pushnote never runs `sudo` for you.
+- **Linux (per-user install):** **Download** fetches
+  `pushnote-linux-x86_64.tar.gz` into `~/Downloads/Pushnote/`, verifies it,
+  and shows a command that extracts `scripts/install.sh` from the tarball and
+  runs it with `--update --from-archive <path>`.
+
+The download is verified against the published checksum when one is
+available; a mismatch discards the file and reports an error. Checksum
+download failures are reported as errors too, never silently accepted.
+Failed checks (offline, rate-limited) are reported in the pane and retried on
+the next start or **Check now**; nothing installs without a newer release.
+
 ## Privacy
 
 - Audio is captured, transcribed and deleted on the same machine; with
@@ -439,6 +476,10 @@ directories if they live somewhere else.
 - Context metadata (app, window title, repo, branch, file, cwd, selected text,
   browser URL) is shown in the preview before anything is written; selected text
   and URLs are only read when you press the hotkey.
+- Update checks contact `api.github.com` once per day (or on demand) for the
+  latest release, and install/download fetches the matching GitHub release
+  asset and `SHA256SUMS*` file. Disable with `[updates] auto_check = false` or
+  `PUSHNOTE_DISABLE_UPDATE_CHECK=1`. No personal data is sent.
 
 ## Troubleshooting
 

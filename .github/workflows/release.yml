@@ -193,6 +193,25 @@ jobs:
           if ($exe.Length -le 0) { throw "installer is empty: $setup" }
           Write-Host ("built {0} ({1:N0} bytes)" -f $exe.FullName, $exe.Length)
 
+      - name: Create SHA256SUMS-windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "could not read version from pyproject.toml" }
+          $version = $m.Matches[0].Groups[1].Value
+          $assets = @("Pushnote-Setup-$version.exe", "pushnote-windows-x86_64.zip")
+          $lines = New-Object System.Collections.Generic.List[string]
+          foreach ($name in $assets) {
+            $path = Join-Path "dist" $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing release asset: $path" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant()
+            $line = "{0}  {1}" -f $hash, $name
+            $lines.Add($line)
+            Write-Host $line
+          }
+          [IO.File]::WriteAllLines("dist/SHA256SUMS-windows", $lines, [Text.Encoding]::ASCII)
+
       - name: Determine release tag
         id: tag
         shell: pwsh
@@ -218,3 +237,4 @@ jobs:
           files: |
             dist/pushnote-windows-x86_64.zip
             dist/Pushnote-Setup-*.exe
+            dist/SHA256SUMS-windows

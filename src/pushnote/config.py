@@ -126,6 +126,11 @@ class OutboxConfig:
     )
 
 
+@dataclass
+class UpdatesConfig:
+    auto_check: bool = True
+
+
 def _default_sinks() -> dict[str, dict]:
     return {
         "markdown": {
@@ -145,6 +150,7 @@ class Config:
     preview: PreviewConfig = field(default_factory=PreviewConfig)
     hotkey: HotkeyConfig = field(default_factory=HotkeyConfig)
     outbox: OutboxConfig = field(default_factory=OutboxConfig)
+    updates: UpdatesConfig = field(default_factory=UpdatesConfig)
     sinks: dict[str, dict] = field(default_factory=_default_sinks)
     path: Path | None = None
 
@@ -494,6 +500,7 @@ def load_config(path: Path | str | None = None) -> Config:
         raise ConfigError(
             "[outbox] backoff_s must be a non-empty list of non-negative seconds"
         )
+    _apply_section(cfg.updates, raw.get("updates"), "updates")
 
     specs = _sink_type_specs()
     old_enabled: list[str] | None = None
@@ -624,6 +631,7 @@ def config_to_dict(cfg: Config) -> dict:
             "poll_seconds": cfg.outbox.poll_seconds,
             "backoff_s": list(cfg.outbox.backoff_s),
         },
+        "updates": {"auto_check": bool(cfg.updates.auto_check)},
         "sinks": sinks_out,
     }
 
@@ -666,7 +674,18 @@ def save_config(cfg: Config, path: Path | str | None = None) -> Path:
 # strict validation for config.set
 # ---------------------------------------------------------------------------
 
-_TOP_LEVEL_KEYS = ("sink", "audio", "stt", "preview", "hotkey", "outbox", "sinks")
+_TOP_LEVEL_KEYS = (
+    "sink",
+    "audio",
+    "stt",
+    "preview",
+    "hotkey",
+    "outbox",
+    "updates",
+    "sinks",
+)
+# Older clients/config payloads predate [updates]; missing -> defaults.
+_OPTIONAL_TOP_LEVEL_KEYS = ("updates",)
 
 
 def validate_config_dict(raw: object, path: Path | None = None) -> Config:
@@ -682,6 +701,8 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
                 )
             _fail(str(key), "unknown config key")
     for key in _TOP_LEVEL_KEYS:
+        if key in _OPTIONAL_TOP_LEVEL_KEYS:
+            continue
         if key not in raw:
             _fail(key, "is required")
 
@@ -794,6 +815,14 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
     ]
     outbox = OutboxConfig(poll_seconds=poll_seconds, backoff_s=backoff)
 
+    updates_raw = _section(raw, "updates")
+    updates = UpdatesConfig(
+        auto_check=_v_bool(
+            updates_raw.get("auto_check", defaults.updates.auto_check),
+            "updates.auto_check",
+        )
+    )
+
     sinks_raw = raw["sinks"]
     if not isinstance(sinks_raw, dict):
         _fail("sinks", "must be an object")
@@ -830,6 +859,7 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
         preview=preview,
         hotkey=hotkey,
         outbox=outbox,
+        updates=updates,
         sinks=sinks,
         path=path,
     )

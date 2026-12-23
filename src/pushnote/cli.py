@@ -224,7 +224,7 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         kwargs["notifier"] = StubNotifier(log.getChild("stub"))
 
     try:
-        daemon = Daemon(cfg, **kwargs)
+        daemon = Daemon(cfg, auto_update_check=True, **kwargs)
     except Exception as exc:  # noqa: BLE001
         log.exception("failed to initialise daemon: %s", exc)
         print(f"pushnote: failed to start daemon: {exc}", file=sys.stderr)

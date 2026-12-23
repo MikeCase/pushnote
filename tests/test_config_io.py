@@ -52,7 +52,16 @@ def base_config_dict() -> dict:
 
 def test_config_to_dict_full_schema():
     d = config_to_dict(Config())
-    assert list(d) == ["sink", "audio", "stt", "preview", "hotkey", "outbox", "sinks"]
+    assert list(d) == [
+        "sink",
+        "audio",
+        "stt",
+        "preview",
+        "hotkey",
+        "outbox",
+        "updates",
+        "sinks",
+    ]
     assert "enabled_sinks" not in d
     assert d["sink"] == "markdown"
     assert d["audio"] == {
@@ -84,6 +93,7 @@ def test_config_to_dict_full_schema():
         "poll_seconds": 2.0,
         "backoff_s": [5, 15, 60, 300, 900, 3600],
     }
+    assert d["updates"] == {"auto_check": True}
     assert list(d["sinks"]) == ["markdown"]
     assert d["sinks"]["markdown"] == {
         "type": "markdown",
@@ -135,6 +145,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     cfg.hotkey.toggle = "Ctrl+Alt+N"
     cfg.outbox.poll_seconds = 0.5
     cfg.outbox.backoff_s = [1.0, 2.5]
+    cfg.updates.auto_check = False
 
     target = tmp_path / "nested" / "config.toml"
     written = save_config(cfg, target)
@@ -150,6 +161,7 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     assert raw["preview"] == {"mode": "none", "timeout_s": 12.5, "overlay_bin": ""}
     assert raw["hotkey"] == {"toggle": "Ctrl+Alt+N"}
     assert raw["outbox"] == {"poll_seconds": 0.5, "backoff_s": [1.0, 2.5]}
+    assert raw["updates"] == {"auto_check": False}
     assert raw["sinks"]["notecraft"]["type"] == "notecraft"
     assert raw["sinks"]["notecraft"]["label"] == "Notes"
     assert raw["sinks"]["notecraft"]["enabled"] is True
@@ -248,6 +260,17 @@ def test_validate_config_dict_accepts_valid_roundtrip():
         "outbox": {"poll_seconds": 2.0, "backoff_s": [0.0, 2.5]},
         "hotkey": {"toggle": "Ctrl+Shift+Space"},
     }
+
+
+def test_validate_config_dict_updates_optional_and_preserved():
+    raw = base_config_dict()
+    raw.pop("updates")
+    cfg = validate_config_dict(raw)
+    assert cfg.updates.auto_check is True
+    raw["updates"] = {"auto_check": False}
+    cfg = validate_config_dict(raw)
+    assert cfg.updates.auto_check is False
+    assert config_to_dict(cfg)["updates"] == {"auto_check": False}
 
 
 def test_validate_config_dict_accepts_custom_instance_id_and_extra_instance():
@@ -431,6 +454,11 @@ def _case(mutator):
         (lambda d: d["outbox"].__setitem__("backoff_s", []), "outbox.backoff_s:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", [-1]), "outbox.backoff_s:"),
         (lambda d: d["outbox"].__setitem__("backoff_s", ["soon"]), "outbox.backoff_s:"),
+        (
+            lambda d: d["updates"].__setitem__("auto_check", "yes"),
+            "updates.auto_check:",
+        ),
+        (lambda d: d.__setitem__("updates", []), "updates:"),
     ],
 )
 def test_validate_config_dict_rejects_invalid(mutator, needle):

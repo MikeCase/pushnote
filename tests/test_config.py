@@ -30,6 +30,7 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.hotkey.toggle == "Meta+Alt+N"
     assert cfg.outbox.poll_seconds == 2
     assert cfg.outbox.backoff_s == [5, 15, 60, 300, 900, 3600]
+    assert cfg.updates.auto_check is True
     assert list(cfg.sinks) == ["markdown"]
     assert cfg.sinks["markdown"]["type"] == "markdown"
     assert cfg.sinks["markdown"]["label"] == "Markdown folder"
@@ -70,6 +71,9 @@ toggle = "Ctrl+Alt+N"
 poll_seconds = 0.5
 backoff_s = [1, 2.5, 10]
 
+[updates]
+auto_check = false
+
 [sinks.markdown]
 type = "markdown"
 label = "My Markdown"
@@ -105,6 +109,7 @@ timeout_s = 7
     assert cfg.hotkey.toggle == "Ctrl+Alt+N"
     assert cfg.outbox.poll_seconds == 0.5
     assert cfg.outbox.backoff_s == [1.0, 2.5, 10.0]
+    assert cfg.updates.auto_check is False
     assert set(cfg.sinks) == {"markdown", "anchor"}
     assert cfg.sinks["markdown"] == {
         "type": "markdown",
@@ -153,6 +158,7 @@ timeout_s = 10
     cfg = load_config(path)
     assert cfg.sink == "notecraft"
     assert cfg.hotkey.toggle == "Meta+Alt+N"
+    assert cfg.updates.auto_check is True
     assert cfg.sinks["notecraft"] == {
         "type": "notecraft",
         "label": "Notecraft",

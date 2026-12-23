@@ -354,6 +354,19 @@ URL. Optional later: tag captures `voice` so they're filterable.
 - **Config:** `~/.config/pushnote/config.toml` — audio source, STT model/
   device, context providers, preview timeout, hotkey note, per-sink blocks
   with secrets read from env/files, not inline.
+- **Updates:** stdlib-only `updater.py` talks to GitHub Releases (latest
+  release API, 6 s timeout, `pushnote/<version>` User-Agent). The daemon's
+  background worker checks on start then every 24 h when
+  `[updates] auto_check` is true, caching the result in memory; `status`
+  carries `update` (`null` before the first check), and synchronous
+  `update.check` / `update.install` IPC commands drive Settings. Windows
+  downloads `Pushnote-Setup-<version>.exe` to `%LOCALAPPDATA%\pushnote\updates`,
+  verifies `SHA256SUMS-windows` when present, and spawns it detached with
+  `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` after the IPC reply. Linux
+  downloads the `.deb` (or tarball for a per-user install) into
+  `~/Downloads/Pushnote`, verifies `SHA256SUMS` when present, and returns a
+  command string instead of escalating privileges. No new dependencies:
+  `urllib` + `subprocess`; installers are never run automatically on Linux.
 - **State:** `~/.local/state/pushnote/` (outbox DB, last audio temp, logs),
   `$XDG_RUNTIME_DIR/pushnote/` (socket, in-flight wav).
 
@@ -366,6 +379,9 @@ URL. Optional later: tag captures `voice` so they're filterable.
 - Context snapshot is shown in the preview before saving — nothing is attached
   invisibly.
 - Logs record lengths and statuses, not transcript text.
+- Update checks contact GitHub's Releases API for this repo (latest tag and
+  assets) once a day or on demand; no identifiers are sent. Disable with
+  `updates.auto_check = false` / `PUSHNOTE_DISABLE_UPDATE_CHECK=1`.
 
 ## 10. Failure modes worth designing for
 
