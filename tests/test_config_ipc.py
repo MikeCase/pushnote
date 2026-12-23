@@ -3,11 +3,12 @@ import time
 
 import pytest
 
-from pushnote import __version__, ipc
+from pushnote import __version__, ipc, paths
 from pushnote.audio import AudioRecorder
 from pushnote.config import (
     AudioConfig,
     Config,
+    available_preview_modes,
     config_to_dict,
     load_config,
     save_config,
@@ -102,6 +103,40 @@ def call(sock, cmd, **kwargs):
     return ipc.request(cmd, socket_file=sock, timeout=3.0, **kwargs)
 
 
+def three_sink_config(path, sink="notecraft"):
+    """Explicit multi-sink config for tests that exercise switching apps."""
+    return Config(
+        sink=sink,
+        path=path,
+        sinks={
+            "notecraft": {
+                "type": "notecraft",
+                "label": "Notecraft",
+                "enabled": True,
+                "notebook": "Pushnote",
+                "section": "Daily",
+                "notebooks": "",
+                "page_format": "cmgfm",
+            },
+            "anchor": {
+                "type": "anchor",
+                "label": "Anchor",
+                "enabled": True,
+                "base_url": "http://localhost:3240",
+                "token_file": "~/.config/pushnote/anchor.token",
+                "tag": "voice",
+                "timeout_s": 10.0,
+            },
+            "markdown": {
+                "type": "markdown",
+                "label": "Markdown folder",
+                "enabled": True,
+                "dir": "~/notes/daily",
+            },
+        },
+    )
+
+
 def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
     import pushnote.daemon as daemon_mod
 
@@ -112,10 +147,7 @@ def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
     monkeypatch.setattr(
         daemon_mod, "list_audio_sources", lambda configured="": list(sources)
     )
-    cfg = Config(
-        sink="notecraft",
-        path=tmp_path / "config.toml",
-    )
+    cfg = three_sink_config(tmp_path / "config.toml")
     cfg.sinks["markdown"]["enabled"] = False
     daemon, sock = make_daemon(tmp_path, cfg=cfg)
     try:
@@ -156,14 +188,19 @@ def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
             "int8",
             "float32",
         ]
-        assert meta["preview_modes"] == ["overlay", "auto", "kdialog", "none"]
+        expected_modes = (
+            ["overlay", "auto", "none"]
+            if paths.is_windows()
+            else ["overlay", "auto", "kdialog", "none"]
+        )
+        assert meta["preview_modes"] == expected_modes == available_preview_modes()
     finally:
         daemon.stop()
 
 
 def test_config_set_persists_reloads_and_applies_live(tmp_path):
     config_path = tmp_path / "config.toml"
-    cfg = Config(sink="notecraft", path=config_path)
+    cfg = three_sink_config(config_path)
     old_audio = AudioRecorder(cfg.audio, tmp_path / "rec")
     created_engines: list[FakeEngine] = []
 
@@ -288,7 +325,7 @@ def test_config_set_persists_reloads_and_applies_live(tmp_path):
 
 def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
     config_path = tmp_path / "config.toml"
-    cfg = Config(sink="notecraft", path=config_path)
+    cfg = three_sink_config(config_path)
     save_config(cfg, config_path)
     original_text = config_path.read_text(encoding="utf-8")
     daemon, sock = make_daemon(tmp_path, cfg=cfg)
@@ -332,7 +369,7 @@ def test_config_set_invalid_leaves_file_and_runtime_untouched(tmp_path):
 
 def test_config_set_write_failure_is_reported_and_not_applied(tmp_path, monkeypatch):
     config_path = tmp_path / "config.toml"
-    cfg = Config(sink="notecraft", path=config_path)
+    cfg = three_sink_config(config_path)
     daemon, sock = make_daemon(tmp_path, cfg=cfg)
     try:
         import pushnote.daemon as daemon_mod
@@ -353,7 +390,7 @@ def test_config_set_write_failure_is_reported_and_not_applied(tmp_path, monkeypa
 
 
 def test_enabled_instances_filter_destination_options_default_first(tmp_path):
-    cfg = Config(sink="notecraft", path=tmp_path / "config.toml")
+    cfg = three_sink_config(tmp_path / "config.toml")
     cfg.sinks["anchor"]["enabled"] = False
     daemon, _sock = make_daemon(tmp_path, cfg=cfg, start=False)
     try:
@@ -372,5 +409,59 @@ def test_enabled_instances_filter_destination_options_default_first(tmp_path):
             ("anchor", "Home Anchor"),
             ("markdown", "Markdown folder"),
         ]
+    finally:
+        daemon.stop()
+
+
+def test_add_notecraft_and_anchor_to_default_config_via_config_set(tmp_path):
+    cfg = Config(path=tmp_path / "config.toml")
+    assert cfg.sink == "markdown"
+    assert list(cfg.sinks) == ["markdown"]
+    daemon, sock = make_daemon(tmp_path, cfg=cfg)
+    try:
+        got = call(sock, "config.get")
+        assert got["ok"] is True, got
+        payload = got["config"]
+        assert payload["sink"] == "markdown"
+        assert list(payload["sinks"]) == ["markdown"]
+
+        types = {spec["id"]: spec for spec in got["meta"]["sink_types"]}
+        for type_id in ("notecraft", "anchor"):
+            spec = types[type_id]
+            payload["sinks"][type_id] = {
+                "type": type_id,
+                "label": spec["label"],
+                "enabled": True,
+                **{
+                    field_spec["key"]: field_spec["default"]
+                    for field_spec in spec["fields"]
+                },
+            }
+
+        resp = call(sock, "config.set", config=payload)
+        assert resp["ok"] is True, resp
+        assert resp["config"]["sink"] == "markdown"
+        for type_id in ("notecraft", "anchor"):
+            assert resp["config"]["sinks"][type_id]["enabled"] is True
+        assert resp["config"]["sinks"]["notecraft"]["notebook"] == "Pushnote"
+        assert resp["config"]["sinks"]["notecraft"]["section"] == "Daily"
+        assert resp["config"]["sinks"]["notecraft"]["page_format"] == "cmgfm"
+        assert resp["config"]["sinks"]["anchor"]["base_url"] == "http://localhost:3240"
+        assert (
+            resp["config"]["sinks"]["anchor"]["token_file"]
+            == "~/.config/pushnote/anchor.token"
+        )
+        assert resp["config"]["sinks"]["anchor"]["tag"] == "voice"
+        assert resp["config"]["sinks"]["anchor"]["timeout_s"] == 10.0
+        assert set(resp["applied"]["enabled_sinks"]) == {
+            "markdown",
+            "notecraft",
+            "anchor",
+        }
+        persisted = load_config(tmp_path / "config.toml")
+        assert persisted.sink == "markdown"
+        assert list(persisted.sinks) == ["markdown", "notecraft", "anchor"]
+        assert persisted.sinks["notecraft"]["enabled"] is True
+        assert persisted.sinks["anchor"]["enabled"] is True
     finally:
         daemon.stop()

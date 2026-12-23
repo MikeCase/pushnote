@@ -19,12 +19,14 @@ from . import paths
 
 DEFAULT_MARKDOWN_DIR = "~/notes/daily"
 DEFAULT_KEEP_DIR = "~/.local/share/pushnote/audio"
+WINDOWS_DEFAULT_KEEP_DIR = "%LOCALAPPDATA%/pushnote/audio"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
-DEFAULT_SINK_ID = "notecraft"
+DEFAULT_SINK_ID = "markdown"
 DEFAULT_ANCHOR_URL = "http://localhost:3240"
 DEFAULT_HOTKEY = "Meta+Alt+N"
 
 PREVIEW_MODES = ["overlay", "auto", "kdialog", "none"]
+WINDOWS_PREVIEW_MODES = ["overlay", "auto", "none"]
 STT_DEVICES = ["cuda", "cpu"]
 STT_COMPUTE_TYPES = ["float16", "int8_float16", "int8", "float32"]
 STT_MODELS = ["large-v3-turbo", "distil-large-v3", "medium", "small"]
@@ -76,6 +78,15 @@ class ConfigError(Exception):
     """Raised when the config file cannot be read, parsed, or validated."""
 
 
+def default_keep_dir() -> str:
+    return WINDOWS_DEFAULT_KEEP_DIR if paths.is_windows() else DEFAULT_KEEP_DIR
+
+
+def available_preview_modes() -> list[str]:
+    """Preview modes supported on this platform (no kdialog on Windows)."""
+    return list(WINDOWS_PREVIEW_MODES if paths.is_windows() else PREVIEW_MODES)
+
+
 @dataclass
 class AudioConfig:
     source: str = ""
@@ -84,7 +95,7 @@ class AudioConfig:
     max_seconds: int = 300
     keep_audio: bool = False
     startup_skip_s: float = 0.6
-    keep_dir: str = DEFAULT_KEEP_DIR
+    keep_dir: str = field(default_factory=default_keep_dir)
 
 
 @dataclass
@@ -116,32 +127,7 @@ class OutboxConfig:
 
 
 def _default_sinks() -> dict[str, dict]:
-    from .sinks.anchor import DEFAULT_TAG, DEFAULT_TOKEN_FILE
-    from .sinks.notecraft import (
-        DEFAULT_NOTEBOOK,
-        DEFAULT_PAGE_FORMAT,
-        DEFAULT_SECTION,
-    )
-
     return {
-        "notecraft": {
-            "type": "notecraft",
-            "label": "Notecraft",
-            "enabled": True,
-            "notebook": DEFAULT_NOTEBOOK,
-            "section": DEFAULT_SECTION,
-            "notebooks": "",
-            "page_format": DEFAULT_PAGE_FORMAT,
-        },
-        "anchor": {
-            "type": "anchor",
-            "label": "Anchor",
-            "enabled": True,
-            "base_url": DEFAULT_ANCHOR_URL,
-            "token_file": DEFAULT_TOKEN_FILE,
-            "tag": DEFAULT_TAG,
-            "timeout_s": 10.0,
-        },
         "markdown": {
             "type": "markdown",
             "label": "Markdown folder",
@@ -764,8 +750,9 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
     mode = _v_str(
         preview_raw.get("mode", defaults.preview.mode), "preview.mode"
     ).strip()
-    if mode not in PREVIEW_MODES:
-        _fail("preview.mode", f"must be one of: {', '.join(PREVIEW_MODES)}")
+    allowed_modes = available_preview_modes()
+    if mode not in allowed_modes:
+        _fail("preview.mode", f"must be one of: {', '.join(allowed_modes)}")
     preview = PreviewConfig(
         mode=mode,
         timeout_s=_v_float(

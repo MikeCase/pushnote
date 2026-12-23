@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from pushnote import paths
@@ -6,14 +8,18 @@ from pushnote.config import Config, ConfigError, config_to_dict, load_config
 
 def test_missing_file_uses_defaults(tmp_path):
     cfg = load_config(tmp_path / "does-not-exist.toml")
-    assert cfg.sink == "notecraft"
+    assert cfg.sink == "markdown"
     assert cfg.audio.source == ""
     assert cfg.audio.speech_threshold == 350
     assert cfg.audio.silence_hold_ms == 1500
     assert cfg.audio.max_seconds == 300
     assert cfg.audio.keep_audio is False
     assert cfg.audio.startup_skip_s == 0.6
-    assert cfg.audio.keep_dir == "~/.local/share/pushnote/audio"
+    assert cfg.audio.keep_dir == (
+        "%LOCALAPPDATA%/pushnote/audio"
+        if sys.platform == "win32"
+        else "~/.local/share/pushnote/audio"
+    )
     assert cfg.stt.model == "large-v3-turbo"
     assert cfg.stt.device == "cuda"
     assert cfg.stt.compute_type == "float16"
@@ -24,16 +30,10 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.hotkey.toggle == "Meta+Alt+N"
     assert cfg.outbox.poll_seconds == 2
     assert cfg.outbox.backoff_s == [5, 15, 60, 300, 900, 3600]
-    assert list(cfg.sinks) == ["notecraft", "anchor", "markdown"]
-    assert cfg.sinks["notecraft"]["type"] == "notecraft"
-    assert cfg.sinks["notecraft"]["label"] == "Notecraft"
-    assert cfg.sinks["notecraft"]["enabled"] is True
-    assert cfg.sinks["anchor"]["type"] == "anchor"
-    assert cfg.sinks["anchor"]["label"] == "Anchor"
-    assert cfg.sinks["anchor"]["base_url"] == "http://localhost:3240"
-    assert cfg.sinks["anchor"]["timeout_s"] == 10.0
+    assert list(cfg.sinks) == ["markdown"]
     assert cfg.sinks["markdown"]["type"] == "markdown"
     assert cfg.sinks["markdown"]["label"] == "Markdown folder"
+    assert cfg.sinks["markdown"]["enabled"] is True
     assert cfg.sinks["markdown"]["dir"] == "~/notes/daily"
     assert "enabled_sinks" not in config_to_dict(cfg)
 
@@ -184,6 +184,10 @@ enabled_sinks = ["anchor", "notecraft"]
 
 [sinks.markdown]
 dir = "~/notes/daily"
+
+[sinks.notecraft]
+
+[sinks.anchor]
 """,
         encoding="utf-8",
     )
@@ -216,11 +220,12 @@ def test_load_missing_type_in_new_style_block_inferred_for_builtin(tmp_path):
         encoding="utf-8",
     )
     cfg = load_config(path)
-    # old-style block: default instances merged, markdown disabled
+    # old-style block: default instances merged, markdown disabled then re-enabled
+    # since the config must keep at least one enabled sink
     assert cfg.sinks["markdown"]["type"] == "markdown"
     assert cfg.sinks["markdown"]["label"] == "Notes"
-    assert cfg.sinks["markdown"]["enabled"] is False
-    assert cfg.sink == "notecraft"
+    assert cfg.sinks["markdown"]["enabled"] is True
+    assert cfg.sink == "markdown"
 
 
 def test_env_override(tmp_path, monkeypatch):
@@ -231,8 +236,8 @@ def test_env_override(tmp_path, monkeypatch):
     cfg = load_config()
     assert cfg.audio.source == "env-source"
     assert cfg.path == path
-    assert cfg.sink == "notecraft"
-    assert set(cfg.sinks) == {"notecraft", "anchor", "markdown"}
+    assert cfg.sink == "markdown"
+    assert set(cfg.sinks) == {"markdown"}
 
 
 def test_invalid_toml_raises(tmp_path):

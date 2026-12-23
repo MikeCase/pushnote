@@ -1,4 +1,5 @@
 import logging
+import sys
 import threading
 import time
 from pathlib import Path
@@ -170,8 +171,9 @@ def test_keep_audio_true_moves_to_keep_dir_and_records_audio_path(
         assert kept.is_file()
         assert kept.read_bytes() == b"RIFF-fake-audio-data"
         assert not e["wav"].exists()
-        assert (keep_dir.stat().st_mode & 0o777) == 0o700
-        assert (kept.stat().st_mode & 0o777) == 0o600
+        if sys.platform != "win32":
+            assert (keep_dir.stat().st_mode & 0o777) == 0o700
+            assert (kept.stat().st_mode & 0o777) == 0o600
         assert kept.name.startswith(note.created_at.strftime("%Y-%m-%d_%H%M%S") + "_")
         assert kept.name.endswith(".wav")
 

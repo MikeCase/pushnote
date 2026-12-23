@@ -1,9 +1,11 @@
-//! The pushnote daemon's unix-socket protocol: one JSON line out, one JSON line back.
+//! The pushnote daemon's protocol: one JSON line out, one JSON line back.
+//!
+//! On Linux it rides the Unix socket `$XDG_RUNTIME_DIR/pushnote.sock` (the same lookup the
+//! daemon's `paths.runtime_base()` does). Windows has no Unix sockets here, so both sides talk
+//! over TCP loopback `127.0.0.1:3946` (`$PUSHNOTE_IPC_PORT` overrides the port). The framing is
+//! identical on both: one newline-terminated JSON request, one newline-terminated JSON reply.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -11,9 +13,22 @@ use serde_json::{json, Value};
 /// How long a single request may take before we call the daemon unresponsive.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The daemon's TCP loopback port on Windows when `$PUSHNOTE_IPC_PORT` isn't set.
+pub const DEFAULT_IPC_PORT: u16 = 3946;
+
+// ---------------------------------------------------------------- Unix socket (Linux/macOS)
+
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::path::PathBuf;
+
 /// `$PUSHNOTE_RUNTIME_DIR`, else `$XDG_RUNTIME_DIR`, else `/tmp/pushnote-<uid>` — the same
 /// lookup the daemon's `paths.runtime_base()` does. Holds `pushnote.sock` and the tray's own
 /// control socket.
+#[cfg(unix)]
 pub fn runtime_dir() -> PathBuf {
     env_dir("PUSHNOTE_RUNTIME_DIR")
         .or_else(|| env_dir("XDG_RUNTIME_DIR"))
@@ -21,10 +36,12 @@ pub fn runtime_dir() -> PathBuf {
 }
 
 /// The daemon's socket: `pushnote.sock` in the runtime directory.
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     runtime_dir().join("pushnote.sock")
 }
 
+#[cfg(unix)]
 fn env_dir(name: &str) -> Option<PathBuf> {
     let raw = std::env::var_os(name)?;
     if raw.is_empty() {
@@ -33,29 +50,87 @@ fn env_dir(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(raw))
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     std::fs::metadata("/proc/self")
         .map(|meta| meta.uid())
         .unwrap_or(1000)
 }
 
+// ---------------------------------------------------------------- TCP loopback (Windows)
+
+/// Read a port number from an environment variable, falling back to `default` when it is unset,
+/// blank, or not a valid non-zero u16.
+#[cfg(windows)]
+pub fn port_from_env(name: &str, default: u16) -> u16 {
+    match std::env::var(name) {
+        Ok(raw) => parse_port(&raw, default),
+        Err(_) => default,
+    }
+}
+
+/// Parse a port from text, falling back when it is blank, zero, or not a valid port.
+#[cfg(any(windows, test))]
+pub fn parse_port(raw: &str, default: u16) -> u16 {
+    raw.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .unwrap_or(default)
+}
+
+/// The daemon's TCP loopback port on Windows: `$PUSHNOTE_IPC_PORT`, else 3946.
+#[cfg(windows)]
+pub fn ipc_port() -> u16 {
+    port_from_env("PUSHNOTE_IPC_PORT", DEFAULT_IPC_PORT)
+}
+
+/// The daemon's loopback address on Windows.
+#[cfg(windows)]
+pub fn daemon_addr() -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], ipc_port()))
+}
+
+// ---------------------------------------------------------------- requests
+
 /// Send one command object to the daemon and return its reply object.
 pub fn request(cmd: &Value) -> Result<Value, String> {
-    let path = socket_path();
-    let mut stream = UnixStream::connect(&path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-            format!("daemon not running (no socket at {})", path.display())
-        }
-        _ => format!("can't reach the daemon at {}: {err}", path.display()),
-    })?;
-    let _ = stream.set_read_timeout(Some(TIMEOUT));
-    let _ = stream.set_write_timeout(Some(TIMEOUT));
-
     let mut payload = serde_json::to_vec(cmd).map_err(|err| format!("bad command: {err}"))?;
     payload.push(b'\n');
-    stream
-        .write_all(&payload)
-        .map_err(|err| format!("could not write to the daemon: {err}"))?;
+
+    #[cfg(unix)]
+    let stream = {
+        let path = socket_path();
+        let mut stream = UnixStream::connect(&path).map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                format!("daemon not running (no socket at {})", path.display())
+            }
+            _ => format!("can't reach the daemon at {}: {err}", path.display()),
+        })?;
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        let _ = stream.set_write_timeout(Some(TIMEOUT));
+        stream
+            .write_all(&payload)
+            .map_err(|err| format!("could not write to the daemon: {err}"))?;
+        stream
+    };
+
+    #[cfg(windows)]
+    let stream = {
+        let addr = daemon_addr();
+        let mut stream = std::net::TcpStream::connect(addr).map_err(|err| match err.kind() {
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut => {
+                format!("daemon not running (nothing listening at {addr})")
+            }
+            _ => format!("can't reach the daemon at {addr}: {err}"),
+        })?;
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        let _ = stream.set_write_timeout(Some(TIMEOUT));
+        stream
+            .write_all(&payload)
+            .map_err(|err| format!("could not write to the daemon: {err}"))?;
+        stream
+    };
 
     let mut reader = BufReader::new(stream);
     let mut reply = String::new();
@@ -118,4 +193,21 @@ pub fn reply_error(reply: &Value, fallback: &str) -> String {
         .filter(|text| !text.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| fallback.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_ports_with_a_sane_fallback() {
+        assert_eq!(parse_port("4000", DEFAULT_IPC_PORT), 4000);
+        assert_eq!(parse_port(" 4001 ", DEFAULT_IPC_PORT), 4001);
+        assert_eq!(parse_port("", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+        assert_eq!(parse_port("   ", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+        assert_eq!(parse_port("0", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+        assert_eq!(parse_port("nope", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+        assert_eq!(parse_port("70000", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+        assert_eq!(parse_port("-1", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+    }
 }

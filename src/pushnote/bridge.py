@@ -5,12 +5,30 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
+from . import paths
+
 log = logging.getLogger("pushnote.bridge")
+
+
+class _BridgeHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer that never shares its port with another listener."""
+
+    allow_reuse_address = not paths.is_windows()
+
+    def server_bind(self) -> None:
+        if paths.is_windows() and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        super().server_bind()
+
 
 DEFAULT_PORT = 3947
 MAX_BODY = 64 * 1024
@@ -72,7 +90,7 @@ class BrowserBridge:
         if self._server is not None:
             return True
         try:
-            server = ThreadingHTTPServer((self.host, self.port), _make_handler(self))
+            server = _BridgeHTTPServer((self.host, self.port), _make_handler(self))
         except OSError as exc:
             log.warning(
                 "browser bridge could not bind %s:%s (%s); bridge disabled",

@@ -129,6 +129,14 @@ mkdir -p "$STAGE/usr/share/icons/hicolor"
 cp -a "$REPO_ROOT/overlay/packaging/icons/hicolor/." \
     "$STAGE/usr/share/icons/hicolor/"
 
+say "staging license and third-party notices"
+mkdir -p "$STAGE/usr/share/doc/pushnote"
+install -m 644 "$REPO_ROOT/LICENSE" "$STAGE/usr/share/doc/pushnote/LICENSE"
+install -m 644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
+    "$STAGE/usr/share/doc/pushnote/THIRD_PARTY_NOTICES.md"
+install -m 644 "$REPO_ROOT/packaging/copyright" \
+    "$STAGE/usr/share/doc/pushnote/copyright"
+
 say "rendering nFPM config and building .deb"
 NFPM_CONFIG="$BUILD_DIR/nfpm.yaml"
 sed -e "s|@STAGE@|$STAGE|g" \

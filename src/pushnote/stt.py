@@ -14,6 +14,7 @@ import numpy as np
 
 from .config import STTConfig
 from .context import Context
+from .cuda_dll import register_cuda_dll_dirs
 
 RATE = 16000
 
@@ -133,6 +134,11 @@ class SttEngine:
         self._lock = threading.Lock()
 
     def _load(self, device: str, compute_type: str):
+        if str(device).strip().lower() != "cpu":
+            try:
+                register_cuda_dll_dirs(self.log)
+            except Exception as exc:  # noqa: BLE001
+                self.log.debug("CUDA DLL directory setup failed: %s", exc)
         from faster_whisper import WhisperModel
 
         t0 = time.monotonic()

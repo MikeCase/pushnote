@@ -1,11 +1,17 @@
-//! pushnote-tray — the tray app for pushnote: a StatusNotifierItem with the daemon's status and
-//! actions, the Settings window and the recording pill, all talking to the pushnote daemon over
-//! its unix socket. The daemon does the recording and STT; this process only watches and edits.
+//! pushnote-tray — the tray app for pushnote: a StatusNotifierItem (Linux) or notification-area
+//! icon (Windows) with the daemon's status and actions, the Settings window and the recording
+//! pill, all talking to the pushnote daemon (Unix socket on Linux, TCP loopback on Windows). The
+//! daemon does the recording and STT; this process only watches and edits.
 //!
-//! Architecture: one background worker owns every socket request (a status poll every 400 ms,
+//! Architecture: one background worker owns every daemon request (a status poll every 400 ms,
 //! plus `config.get`, `config.set` and `retry` jobs sent from the tray and the window) and pushes
 //! results into the app state, the tray menu and the recording overlay. The UI thread never
 //! blocks on the daemon.
+
+// Release Windows builds are GUI-subsystem executables: no console window opens for the tray (or
+// the Settings window it owns), and closing a console can't kill it. Debug builds keep the
+// console for Rune's headless tooling (`--snap`), tests and stderr diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[path = "../../theme.rs"]
 mod theme;
@@ -283,7 +289,7 @@ fn main() {
         }
     };
     // One tray per session: a second launch (desktop entry, `--settings`) asks the running tray
-    // to open its Settings window and exits. Fixture runs never touch the session socket.
+    // to open its Settings window and exits. Fixture runs never touch the control channel.
     let (owner, listener) = if fixture.is_some() {
         (false, None)
     } else {
@@ -300,8 +306,8 @@ fn main() {
         eprintln!("pushnote-tray: couldn't set the window icon: {err}");
     }
     let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
-    // The global shortcut listener: it owns the X11 connection and reports its state through the
-    // jobs channel. Fixture runs never touch the display.
+    // The global shortcut listener: it owns the native grab (X11 connection or Win32 hotkey
+    // registration) and reports its state through the jobs channel. Fixture runs never touch it.
     let hotkey_listener = if fixture.is_none() {
         Some(hotkey::spawn(jobs_tx.clone()))
     } else {
@@ -387,12 +393,12 @@ fn main() {
         drop(jobs_rx);
         vec![WindowSpec::from_app("settings", app)]
     });
-    // Tray quit: release the shortcut and close the X connection.
+    // Tray quit: release the shortcut (ungrab the key / unregister the hotkey).
     if let Some(hotkey) = hotkey_for_quit {
         hotkey.stop();
     }
     if owner {
-        let _ = std::fs::remove_file(control::socket_path());
+        control::cleanup();
     }
 }
 
@@ -449,7 +455,7 @@ fn start_tray(
                 let _ = jobs_for_cb.send(Job::Retry);
             }
             "quit" => {
-                // Ungrab the shortcut and close the X connection before the process exits.
+                // Release the shortcut (ungrab the key / unregister the hotkey) before exiting.
                 hotkey_for_cb.stop();
                 app.quit();
             }
@@ -504,7 +510,7 @@ struct Worker {
     tray: Arc<Mutex<Option<Tray>>>,
     shared: Arc<Mutex<TrayShared>>,
     pill: OverlayHandle<pill::Pill>,
-    /// Steers the X11 shortcut listener (grab a new accelerator, or stop).
+    /// Steers the shortcut listener (grab a new accelerator, or stop).
     hotkey: Hotkey,
     /// The listener's last reported grab state (for the tray menu and tooltip).
     hotkey_status: HotkeyStatus,
@@ -570,7 +576,7 @@ impl Worker {
         };
     }
 
-    /// Read the shortcut the daemon has configured and hand it to the X11 listener.
+    /// Read the shortcut the daemon has configured and hand it to the shortcut listener.
     fn sync_hotkey_from_daemon(&mut self) {
         if let Ok(bundle) = load_bundle() {
             self.apply_hotkey(&bundle.config);

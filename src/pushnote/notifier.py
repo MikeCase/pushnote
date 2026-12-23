@@ -12,10 +12,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import focus
+from . import focus, paths
 from .config import PreviewConfig
 from .context import Context
 from .formatter import context_chips
+from .procutil import no_window_kwargs, terminate_process_tree
 
 log = logging.getLogger("pushnote.notifier")
 
@@ -65,16 +66,32 @@ def resolve_overlay_bin(overlay_bin: str = "") -> str | None:
     """Find the Rune overlay binary.
 
     Explicit ``overlay_bin`` / ``PUSHNOTE_OVERLAY_BIN`` win outright (missing
-    file -> None, no fall-through). Otherwise search ~/.local/bin (the systemd
-    user service PATH often omits it), the repo release build, then PATH.
+    file -> None, no fall-through). Otherwise search install locations
+    (``~/.local/bin`` on POSIX, ``%LOCALAPPDATA%\\Programs\\pushnote\\bin`` on
+    Windows), then the repo release build, then PATH.
     """
     explicit = (overlay_bin or os.environ.get("PUSHNOTE_OVERLAY_BIN") or "").strip()
     if explicit:
-        path = Path(explicit).expanduser()
+        path = paths.expand_path(explicit)
         return str(path) if _is_executable(path) else None
 
+    if paths.is_windows():
+        candidates = [
+            paths.localappdata_dir()
+            / "Programs"
+            / "pushnote"
+            / "bin"
+            / "pushnote-overlay.exe",
+            repo_root() / "overlay" / "target" / "release" / "pushnote-overlay.exe",
+        ]
+        for candidate in candidates:
+            if _is_executable(candidate):
+                return str(candidate)
+        found = shutil.which("pushnote-overlay.exe") or shutil.which("pushnote-overlay")
+        return found or None
+
     candidates = [
-        Path.home() / ".local" / "bin" / "pushnote-overlay",
+        paths.home_dir() / ".local" / "bin" / "pushnote-overlay",
         repo_root() / "overlay" / "target" / "release" / "pushnote-overlay",
     ]
     for candidate in candidates:
@@ -141,9 +158,16 @@ class Notifier:
         self.mode = (cfg.mode or "auto").strip().lower()
         self.timeout_s = float(cfg.timeout_s)
         self.overlay_bin = resolve_overlay_bin(cfg.overlay_bin)
-        self.kdialog = shutil.which("kdialog")
-        self.notify_send = shutil.which("notify-send")
-        self.gdbus = shutil.which("gdbus")
+        if paths.is_windows():
+            # No POSIX toast/preview tools on Windows: notifications log-only,
+            # preview falls back to save-as-is.
+            self.kdialog = None
+            self.notify_send = None
+            self.gdbus = None
+        else:
+            self.kdialog = shutil.which("kdialog")
+            self.notify_send = shutil.which("notify-send")
+            self.gdbus = shutil.which("gdbus")
 
     def popup(self, message: str, seconds: int = 5, title: str = "pushnote") -> None:
         """Fire-and-forget toast: gdbus Notify, else kdialog, else notify-send."""
@@ -173,6 +197,7 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
                 )
             elif self.kdialog:
                 subprocess.Popen(
@@ -188,6 +213,7 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
                 )
             elif self.notify_send:
                 subprocess.Popen(
@@ -204,6 +230,11 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
+                )
+            elif paths.is_windows():
+                log.debug(
+                    "desktop notifications not implemented on Windows: %s", message
                 )
         except OSError as exc:
             log.debug("notification failed: %s", exc)
@@ -291,6 +322,7 @@ class Notifier:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
+                **no_window_kwargs(),
             )
         except OSError as exc:
             log.warning("failed to launch kdialog: %s; saving as-is", exc)
@@ -308,12 +340,12 @@ class Notifier:
                 break
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
-                proc.kill()
+                terminate_process_tree(proc)
                 proc.wait()
                 break
             if deadline is not None and time.monotonic() >= deadline:
                 timed_out = True
-                proc.kill()
+                terminate_process_tree(proc)
                 proc.wait()
                 break
             time.sleep(0.05)
@@ -407,6 +439,7 @@ class Notifier:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    **no_window_kwargs(),
                 )
             except OSError as exc:
                 log.warning(
@@ -438,7 +471,7 @@ class Notifier:
                     break
                 if cancel_event is not None and cancel_event.is_set():
                     cancelled = True
-                    proc.kill()
+                    terminate_process_tree(proc)
                     break
                 if time.monotonic() >= deadline:
                     backstop = True
@@ -446,15 +479,18 @@ class Notifier:
                         "overlay backstop timeout after %.0fs; killing and saving as-is",
                         backstop_s,
                     )
-                    proc.kill()
+                    terminate_process_tree(proc)
                     break
                 time.sleep(0.05)
 
             try:
                 out, err = proc.communicate(timeout=2.0)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                out, err = proc.communicate()
+                terminate_process_tree(proc)
+                try:
+                    out, err = proc.communicate(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    out, err = "", ""
         finally:
             focus.restore_focus(focus_win)
 

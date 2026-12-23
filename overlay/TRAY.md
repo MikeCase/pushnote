@@ -14,49 +14,61 @@ pushnote-tray --settings    # ask the running tray to open Settings (starts one 
 
 - The pushnote daemon running and answering on its socket (the tray shows "Daemon not
   running" until it does, and picks it up by itself within a second of it starting).
-- A StatusNotifierItem host (KDE Plasma's system tray). Without one the tray logs
-  `tray unavailable` and the settings window and recording pill still work.
-- Linux/X11 is the tested target (KDE Plasma 5.27). No config files of its own.
+- Linux/X11 (KDE Plasma 5.27) or Windows 11. On Linux a StatusNotifierItem host is needed
+  (KDE Plasma's system tray); without one the tray logs `tray unavailable` and the settings
+  window and recording pill still work. On Windows the tray is a notification-area icon
+  (Windows 10/11 may tuck it into the overflow chevron by default).
+- No config files of its own.
 
 ## How it runs
 
-- **Socket to the daemon:** `$PUSHNOTE_RUNTIME_DIR/pushnote.sock`, else
+- **Socket to the daemon:** on Linux `$PUSHNOTE_RUNTIME_DIR/pushnote.sock`, else
   `$XDG_RUNTIME_DIR/pushnote.sock`, else `/tmp/pushnote-<uid>/pushnote.sock` — the same lookup
-  as the daemon's `paths.py`. Requests are the daemon's JSON-lines protocol: `status`,
-  `config.get`, `config.set`, `retry`, `stt.models`, `stt.download`, `toggle`, one connection
-  each, 2 s timeout.
-- **One tray per session:** it listens on `pushnote-tray.sock` in that same runtime directory.
-  A second launch (from the desktop entry, or `pushnote-tray --settings`) sends `settings` to
-  the running tray and exits 0; the running tray opens its Settings window (or brings it
-  forward, keeping unsaved edits). `quit` is accepted on the same socket too. A stale socket
-  left by a crash is replaced on the next start. Fixture runs (`PUSHNOTE_TRAY_FIXTURE`) never
-  touch the session socket.
+  as the daemon's `paths.py`. On Windows the daemon listens on TCP loopback
+  `127.0.0.1:3946` (`$PUSHNOTE_IPC_PORT` overrides the port). Requests are the daemon's
+  JSON-lines protocol on both: `status`, `config.get`, `config.set`, `retry`, `stt.models`,
+  `stt.download`, `toggle`, one connection each, 2 s timeout.
+- **One tray per session:** on Linux it listens on `pushnote-tray.sock` in that same runtime
+  directory; on Windows it listens on TCP loopback `127.0.0.1:3945`
+  (`$PUSHNOTE_CONTROL_PORT` overrides the port) and answers a second launch with `ok` before
+  acting. A second launch (from the desktop entry, or `pushnote-tray --settings`) sends
+  `settings` to the running tray and exits 0; the running tray opens its Settings window (or
+  brings it forward, keeping unsaved edits). `quit` is accepted on the same channel too. On
+  Linux a stale socket left by a crash is replaced on the next start; Windows frees the port
+  with the process. Fixture runs (`PUSHNOTE_TRAY_FIXTURE`) never touch the control channel.
 - **Tray:** started automatically. It does not open a window until you ask for Settings.
 - **Window icon:** the pushnote mark is set with `rune::set_app_icon`, so the Settings window
-  carries it in the title bar and window switcher (`_NET_WM_ICON` on X11).
-- **Background thread:** one thread owns every daemon socket call: a `status` poll every
+  carries it in the title bar and window switcher (`_NET_WM_ICON` on X11; `WM_SETICON` on
+  Windows).
+- **Background thread:** one thread owns every daemon call: a `status` poll every
   400 ms, plus jobs from the tray, the window and the hotkey listener (`config.get`,
   `config.set`, `retry`, `stt.models`, `stt.download`, `toggle`). While a model download is
   running it also refreshes `stt.models` every 800 ms. The UI thread never waits on the daemon.
-- **Global hotkey:** the tray owns a real X11 shortcut with `XGrabKey` (`hotkey.rs`, `x11rb`,
-  pure Rust, no new system libraries — Linux/X11 only). The accelerator is `config.hotkey.toggle`
+- **Global hotkey:** the tray owns a real native shortcut (`hotkey.rs`): `XGrabKey` on
+  Linux/X11 (`x11rb`, pure Rust) and `RegisterHotKey`/`UnregisterHotKey` on Windows
+  (`windows-sys`). The accelerator is `config.hotkey.toggle`
   (default `Meta+Alt+N`; empty disables it). The grammar: `+`-separated modifiers Ctrl/Control,
   Alt, Shift, Meta/Super/Win followed by one key token — a single printable character, Space,
   Enter/Return, Tab, Esc/Escape, Backspace, Delete, Insert, Home, End, PageUp, PageDown, Up, Down,
   Left, Right, or F1–F24; at least one modifier; duplicates collapse; display is normalised to
-  Ctrl/Alt/Shift/Meta (and `Escape`). The grab covers Caps Lock / Num Lock variants
+  Ctrl/Alt/Shift/Meta (and `Escape`). On X11 the grab covers Caps Lock / Num Lock variants
   (`mask | LockMask | Mod2Mask`), ignores auto-repeat (one press per physical hold), and sends
-  `{"cmd":"toggle"}` on its own jobs channel so the X event loop never waits on a socket. It is
+  `{"cmd":"toggle"}` on its own jobs channel so the X event loop never waits on a socket. On
+  Windows the listener runs on its own thread with a message queue, registers with
+  `MOD_NOREPEAT` so holding the chord still sends exactly one toggle, maps keys to virtual-key
+  codes on the US layout (other characters go through `VkKeyScanW`), and polls the queue every
+  10 ms for commands and `WM_HOTKEY`. It is
   read from `config.get` at launch (and again when the daemon comes back or any config loads) and
   re-grabbed immediately when Settings saves. A failed grab (the combination is already taken —
-  `BadAccess` — or there is no X11 display / no key for it) is logged to stderr
+  `BadAccess` on X11, `ERROR_HOTKEY_ALREADY_REGISTERED` on Windows — or on X11 there is no display
+  / no key for it, or on Windows no key for it) is logged to stderr
   (`pushnote-tray: hotkey unavailable: Ctrl+Alt+N is already taken by another app`) and shown in
   the tray tooltip and menu (`· hotkey unavailable`, plus a `Hotkey: …` line with the reason),
   and in Settings → Hotkey (Tray status). A throwaway second instance grabbing the same combo
-  gets `BadAccess`; two instances never share the shortcut.
-- **Exit:** "Quit tray" in the tray menu (or `quit` on the control socket), which ungrabs the
-  shortcut and closes the X connection before the process ends. Closing the Settings window only
-  hides it. Stopping with SIGTERM is fine too (systemd).
+  fails too; two instances never share the shortcut.
+- **Exit:** "Quit tray" in the tray menu (or `quit` on the control channel), which releases the
+  shortcut (ungrabs the key on X11 / unregisters the hotkey on Windows) before the process ends.
+  Closing the Settings window only hides it. Stopping with SIGTERM is fine too (systemd).
 
 ### systemd user service (hint)
 
@@ -209,8 +221,9 @@ hard-coded:
 - **Clear** disables the shortcut (empty string). **Save** sends `{"hotkey":{"toggle":…}}` in
   the full config (other keys under `hotkey` survive) and the tray re-grabs it at once.
 - **Tray status** (when reported by the listener): `Grabbing <accel>` (amber dot),
-  `No shortcut grabbed`, or `Unavailable — <reason>` in red (`BadAccess`: another app owns the
-  combination; no X11 display; no key for it on this keyboard).
+  `No shortcut grabbed`, or `Unavailable — <reason>` in red (`BadAccess` on X11 /
+  `ERROR_HOTKEY_ALREADY_REGISTERED` on Windows: another app owns the combination; on X11 a
+  missing display; either platform: no key for it on this keyboard).
 - Hint: "Global shortcut for start, stop and cancel. Applied by the tray icon when you save; if
   another app already owns the combination, the tray shows it as unavailable." The default is
   `Meta+Alt+N`; `Ctrl+Alt+N` is noted as a common alternative.
@@ -277,8 +290,8 @@ Preview mode pills (`overlay`, `auto`, `kdialog`, `none`); overlay program; auto
 
 **Save** (or `Ctrl+S`) sends the full config with `config.set` (including `audio.keep_dir` and
 `hotkey.toggle`). On `ok` the form is rebuilt from the returned effective config and the footer
-says `Saved`; on `{"ok":false,"error":…}` or a socket error the message appears in the footer
-and in a banner, and edits are kept. Saving also hands the new global hotkey to the X11
+says `Saved`; on `{"ok":false,"error":…}` or a daemon error the message appears in the footer
+and in a banner, and edits are kept. Saving also hands the new global hotkey to the shortcut
 listener. **Reload** re-reads `config.get`, discarding edits (and re-syncs the hotkey grab).
 **Close** / `Esc` / `Ctrl+W` hides the window; the next open from the tray reloads from the
 daemon (if the window is already open, the tray click just brings it forward). While the
@@ -342,7 +355,7 @@ PUSHNOTE_TRAY_FIXTURE=/tmp/fixture-recording.json ./target/debug/pushnote-tray \
     --window pushnote-recording --snap /tmp/pill.png                    # 760x192 (2x)
 
 cargo test    # config build/validate, app add/remove/default rules, schema parsing, save flow,
-              # hotkey grammar/keysym/mapping/debounce, STT model status, slider mapping/dBFS, icons
+              # hotkey grammar/key mapping/debounce, STT model status, slider mapping/dBFS, icons
 python3 packaging/icons/generate.py   # redraw every icon and preview
 ```
 
@@ -350,13 +363,49 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
 
 - On X11 Rune logs `transparency unavailable for overlay pushnote-recording; drawing it
   opaque` at startup; the pill still renders as a rounded capsule with its shadow (verified in
-  a live KWin session).
-- The release binaries are large (~52 MB, symbol-stripped) because they statically link Rune
-  (GPU stack, text stack, embedded font).
+  a live KWin session). On Windows 11 the pill renders with real transparency and click-through
+  (verified in a live RDP session).
+- The release binaries are large (~52 MB on Linux, symbol-stripped) because they statically link
+  Rune (GPU stack, text stack, embedded font).
 - After editing, the tray has no hot reload: restart the service.
-- The global shortcut is grabbed with X11 `XGrabKey`: it needs an X11 display (on Wayland without
-  Xwayland it logs `hotkey unavailable: no X11 display` and the tray keeps working without it).
-  A combination another client already owns — KDE's custom shortcuts included — fails with
-  `BadAccess`; the dark-red `Unavailable — <combo> is already taken by another app` status and the
-  tray's `Hotkey: …` menu line name the conflict. Remove the old shortcut (or pick another one in
-  Settings → Hotkey) and Save.
+- On Windows the text falls back from Fira Sans / IBM Plex Mono to Segoe UI / Consolas (or
+  Cascadia Mono when installed); `AppSpec::families` carries the full fallback lists.
+- On Windows the Settings window can open behind the foreground app when the tray was started
+  by Task Scheduler or another non-foreground launcher, because Windows' foreground lock
+  restricts `SetForegroundWindow`; opening it from the tray menu or a foreground terminal brings
+  it up as usual.
+- On Windows the tray calls `AllowSetForegroundWindow(ASFW_ANY)` from its `WM_HOTKEY` handler
+  before toggling: that handler holds foreground activation permission, and the
+  daemon-spawned preview overlay otherwise cannot take the foreground through Rune's
+  `request_keys`. Windows revokes the grant on the next user input, so a keystroke or click
+  elsewhere between the hotkey press and the overlay showing (for example during a manual stop)
+  can leave the card without keyboard focus. The overlay has its own Win32 fallback for that
+  case: it retries forcing itself to the foreground every 70 ms
+  (`AllowSetForegroundWindow` + `SetForegroundWindow`, then `AttachThreadInput` to the
+  foreground thread + `BringWindowToTop`/`SetForegroundWindow`/`SetFocus`) and stops as soon
+  as it owns the foreground or after about 0.8 s, so it stops retrying rather than fight a
+  click elsewhere. Setting `PUSHNOTE_FOCUS_LOG=<path>` appends one line per attempt.
+- The global shortcut is grabbed with X11 `XGrabKey` on Linux (needs an X11 display; on Wayland
+  without Xwayland it logs `hotkey unavailable: no X11 display` and the tray keeps working) and
+  with `RegisterHotKey` on Windows. A combination another client already owns — KDE's custom
+  shortcuts included — fails with `BadAccess` (Linux) or error 1409 (Windows); the dark-red
+  `Unavailable — <combo> is already taken by another app` status and the tray's `Hotkey: …` menu
+  line name the conflict. Remove the old shortcut (or pick another one in Settings → Hotkey) and
+  Save.
+
+## Windows build and snapshots
+
+Build from `overlay/` with `cargo build --release` (or `cargo build` for the debug tooling). The
+pinned 1.99.1 toolchain works with either `x86_64-pc-windows-msvc` or
+`x86_64-pc-windows-gnu`; binaries land at `target\release\pushnote-tray.exe` and
+`target\release\pushnote-overlay.exe`. `x11rb` is only pulled on unix targets and `windows-sys`
+only on Windows.
+
+```powershell
+# snapshots (debug build), same fixture JSON and --scene names as Linux
+$env:PUSHNOTE_TRAY_FIXTURE = 'C:\path\to\fixture.json'
+.\target\debug\pushnote-tray.exe --window settings --scene apps --snap C:\path\settings-apps.png
+$env:PUSHNOTE_TRAY_FIXTURE = 'C:\path\to\fixture-recording.json'
+.\target\debug\pushnote-tray.exe --window pushnote-recording --snap C:\path\pill.png
+.\target\debug\pushnote-overlay.exe --window pushnote-overlay --snap C:\path\overlay.png
+```

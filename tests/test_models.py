@@ -111,8 +111,8 @@ def test_download_model_wrapper_injectable():
         progress_callback=progress.append,
         downloader=fake,
     )
-    assert result == "/tmp/fake-model-dir"
-    assert calls == [("small", "/tmp/cache")]
+    assert result == str(Path("/tmp/fake-model-dir"))
+    assert calls == [("small", str(Path("/tmp/cache")))]
     assert progress == [1.0]
 
 

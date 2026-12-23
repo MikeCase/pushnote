@@ -17,6 +17,11 @@
 //! a key, edit or press the card saves the text as-is (or discards if it is empty), so a
 //! forgotten preview never leaves the process hanging.
 
+// Release Windows builds are GUI-subsystem executables: no console window opens for the daemon's
+// preview card (closing such a window would abort the process). Debug builds keep the console
+// for Rune's headless tooling (`--snap`), tests and stdout diagnostics.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod theme;
 mod view;
 
@@ -225,7 +230,7 @@ pub fn finish(s: &mut State, tx: &mut Tx, action: Action) {
         handle.hide();
     }
     // `tx.quit()` alone ends a headless run but does not stop the live host app on X11, so the
-    // host's own handle is asked as well.
+    // host's own handle is asked as well (harmless everywhere else).
     if let Some(app) = &s.app {
         app.quit();
     }
@@ -296,12 +301,203 @@ fn overlay_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
+/// Windows-only fallback that forces the preview card to the foreground.
+///
+/// The daemon spawns this process in the background, so Windows' foreground lock refuses
+/// Rune's `SetForegroundWindow` from `request_keys` whenever the tray's `ASFW_ANY` grant has
+/// lapsed (Windows revokes it on the next user input). A card that appears without keyboard
+/// focus sends Enter/Esc/Ctrl+R to the previous app until clicked. Retry briefly: a direct
+/// `AllowSetForegroundWindow` + `SetForegroundWindow`, then — if that is refused — attach to the
+/// current foreground thread's input queue (`AttachThreadInput`) and bring the card to the
+/// top/focus it. Stop as soon as the card owns the foreground, or after ~0.8 s so a user who
+/// clicks elsewhere after the card is up is not fought.
+#[cfg(windows)]
+mod win_focus {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::{
+        AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetForegroundWindow,
+        GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow,
+    };
+
+    use super::Tx;
+
+    /// Delay between attempts, and the cap (~0.8 s) after which the overlay gives up.
+    const ATTEMPT_EVERY: Duration = Duration::from_millis(70);
+    const MAX_ATTEMPTS: u32 = 12;
+
+    struct Progress {
+        attempts: u32,
+        done: bool,
+        /// Frame clock at which the next attempt is due.
+        next_at: f64,
+    }
+
+    static PROGRESS: Mutex<Progress> = Mutex::new(Progress {
+        attempts: 0,
+        done: false,
+        next_at: 0.0,
+    });
+
+    /// Called from `poll` on every frame while the card is up (`!s.done`).
+    pub(super) fn poll(t: f64, tx: &mut Tx) {
+        // The tooling CLI (`--snap`, `--script`, ...) runs headlessly; nothing to focus.
+        if std::env::args_os().len() > 1 {
+            return;
+        }
+        let attempt = {
+            let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+            if progress.done || progress.attempts >= MAX_ATTEMPTS || t < progress.next_at {
+                return;
+            }
+            progress.attempts += 1;
+            progress.attempts
+        };
+        let focused = attempt_foreground(attempt);
+        let mut progress = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
+        if focused {
+            progress.done = true;
+        } else if progress.attempts < MAX_ATTEMPTS {
+            progress.next_at = t + ATTEMPT_EVERY.as_secs_f64();
+            tx.wake_after(ATTEMPT_EVERY);
+        }
+    }
+
+    /// One attempt to make this process's visible top-level window the foreground window.
+    fn attempt_foreground(attempt: u32) -> bool {
+        let pid = unsafe { GetCurrentProcessId() };
+        let Some(hwnd) = find_visible_window(pid) else {
+            log_attempt(
+                attempt,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                false,
+                false,
+                false,
+            );
+            return false;
+        };
+
+        let fg_before = unsafe { GetForegroundWindow() };
+        if fg_before == hwnd {
+            log_attempt(attempt, hwnd, fg_before, fg_before, false, false, true);
+            return true;
+        }
+
+        // Direct attempt: Rune tries this too, but its `request_keys` gives up as soon as
+        // `AllowSetForegroundWindow` is refused, before `SetForegroundWindow` is even called.
+        let direct = unsafe { AllowSetForegroundWindow(pid) } != 0;
+        if direct {
+            unsafe { SetForegroundWindow(hwnd) };
+        }
+        let fg_direct = unsafe { GetForegroundWindow() };
+        if fg_direct == hwnd {
+            log_attempt(attempt, hwnd, fg_before, fg_direct, false, direct, true);
+            return true;
+        }
+
+        // Attach to the current foreground thread's input queue: an attached thread is
+        // allowed to set the foreground window and focus.
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let fg_tid = if fg_direct.is_null() {
+            0
+        } else {
+            unsafe { GetWindowThreadProcessId(fg_direct, std::ptr::null_mut()) }
+        };
+        let mut attached = false;
+        if fg_tid != 0 && fg_tid != cur_tid {
+            attached = unsafe { AttachThreadInput(fg_tid, cur_tid, 1) } != 0;
+            if attached {
+                unsafe {
+                    BringWindowToTop(hwnd);
+                    SetForegroundWindow(hwnd);
+                    SetFocus(hwnd);
+                    AttachThreadInput(fg_tid, cur_tid, 0);
+                }
+            }
+        }
+        let fg_after = unsafe { GetForegroundWindow() };
+        let focused = fg_after == hwnd;
+        log_attempt(
+            attempt, hwnd, fg_before, fg_after, attached, direct, focused,
+        );
+        focused
+    }
+
+    /// Find this process's visible top-level window (the preview card).
+    fn find_visible_window(pid: u32) -> Option<HWND> {
+        struct Find {
+            pid: u32,
+            found: HWND,
+        }
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let find = unsafe { &mut *(lparam as *mut Find) };
+            let mut window_pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut window_pid) };
+            if window_pid == find.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+                find.found = hwnd;
+                return 0;
+            }
+            1
+        }
+
+        let mut find = Find {
+            pid,
+            found: std::ptr::null_mut(),
+        };
+        let _ = unsafe {
+            EnumWindows(
+                Some(enum_proc),
+                (&raw mut find) as *mut std::ffi::c_void as LPARAM,
+            )
+        };
+        (!find.found.is_null()).then_some(find.found)
+    }
+
+    /// With `PUSHNOTE_FOCUS_LOG=<path>` set, append one line per attempt for diagnosis.
+    fn log_attempt(
+        attempt: u32,
+        hwnd: HWND,
+        fg_before: HWND,
+        fg_after: HWND,
+        attached: bool,
+        direct: bool,
+        focused: bool,
+    ) {
+        let Some(path) = std::env::var_os("PUSHNOTE_FOCUS_LOG") else {
+            return;
+        };
+        if path.is_empty() {
+            return;
+        }
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(
+                file,
+                "attempt={attempt} hwnd=0x{:x} fg_before=0x{:x} fg_after=0x{:x} attached={attached} direct={direct} focused={focused}",
+                hwnd as usize, fg_before as usize, fg_after as usize
+            );
+        }
+    }
+}
+
 /// Frame clock and the idle auto-save timer.
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     s.now = t;
     if s.done {
         return false;
     }
+    #[cfg(windows)]
+    win_focus::poll(t, tx);
     if s.idle_since < 0.0 {
         s.idle_since = t;
     }

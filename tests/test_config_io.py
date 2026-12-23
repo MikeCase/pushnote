@@ -1,6 +1,7 @@
 import copy
 import json
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -20,19 +21,40 @@ from pushnote.probe import (
 )
 
 
-def base_config_dict() -> dict:
-    return copy.deepcopy(config_to_dict(Config()))
-
-
 def inst(type_id, label, enabled=True, **fields):
     return {"type": type_id, "label": label, "enabled": enabled, **fields}
+
+
+def base_config_dict() -> dict:
+    """A multi-sink config for validation/round-trip tests (not the default)."""
+    d = copy.deepcopy(config_to_dict(Config()))
+    d["sink"] = "notecraft"
+    d["sinks"]["notecraft"] = inst(
+        "notecraft",
+        "Notecraft",
+        True,
+        notebook="Pushnote",
+        section="Daily",
+        notebooks="",
+        page_format="cmgfm",
+    )
+    d["sinks"]["anchor"] = inst(
+        "anchor",
+        "Anchor",
+        True,
+        base_url="http://localhost:3240",
+        token_file="~/.config/pushnote/anchor.token",
+        tag="voice",
+        timeout_s=10.0,
+    )
+    return d
 
 
 def test_config_to_dict_full_schema():
     d = config_to_dict(Config())
     assert list(d) == ["sink", "audio", "stt", "preview", "hotkey", "outbox", "sinks"]
     assert "enabled_sinks" not in d
-    assert d["sink"] == "notecraft"
+    assert d["sink"] == "markdown"
     assert d["audio"] == {
         "source": "",
         "speech_threshold": 350,
@@ -40,7 +62,11 @@ def test_config_to_dict_full_schema():
         "max_seconds": 300,
         "keep_audio": False,
         "startup_skip_s": 0.6,
-        "keep_dir": "~/.local/share/pushnote/audio",
+        "keep_dir": (
+            "%LOCALAPPDATA%/pushnote/audio"
+            if sys.platform == "win32"
+            else "~/.local/share/pushnote/audio"
+        ),
     }
     assert d["stt"] == {
         "model": "large-v3-turbo",
@@ -58,25 +84,7 @@ def test_config_to_dict_full_schema():
         "poll_seconds": 2.0,
         "backoff_s": [5, 15, 60, 300, 900, 3600],
     }
-    assert list(d["sinks"]) == ["notecraft", "anchor", "markdown"]
-    assert d["sinks"]["notecraft"] == {
-        "type": "notecraft",
-        "label": "Notecraft",
-        "enabled": True,
-        "notebook": "Pushnote",
-        "section": "Daily",
-        "notebooks": "",
-        "page_format": "cmgfm",
-    }
-    assert d["sinks"]["anchor"] == {
-        "type": "anchor",
-        "label": "Anchor",
-        "enabled": True,
-        "base_url": "http://localhost:3240",
-        "token_file": "~/.config/pushnote/anchor.token",
-        "tag": "voice",
-        "timeout_s": 10.0,
-    }
+    assert list(d["sinks"]) == ["markdown"]
     assert d["sinks"]["markdown"] == {
         "type": "markdown",
         "label": "Markdown folder",
@@ -131,7 +139,8 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     target = tmp_path / "nested" / "config.toml"
     written = save_config(cfg, target)
     assert written == target
-    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(target.stat().st_mode & 0o777) == "0o600"
     raw = tomllib.loads(target.read_text(encoding="utf-8"))
     assert "enabled_sinks" not in raw
     assert raw["sink"] == "notecraft"
@@ -169,9 +178,40 @@ def test_save_config_uses_paths_override_when_cfg_path_missing(tmp_path, monkeyp
     written = save_config(Config())
     assert written == target
     assert target.is_file()
+    raw = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert raw["sink"] == "markdown"
+    assert list(raw["sinks"]) == ["markdown"]
     from pushnote.config import load_config
 
-    assert load_config().sink == "notecraft"
+    assert load_config().sink == "markdown"
+
+
+def test_add_notecraft_and_anchor_to_default_config_validate():
+    from pushnote.sinks import sink_types
+
+    raw = copy.deepcopy(config_to_dict(Config()))
+    assert raw["sink"] == "markdown"
+    assert list(raw["sinks"]) == ["markdown"]
+
+    specs = {spec["id"]: spec for spec in sink_types()}
+    for type_id in ("notecraft", "anchor"):
+        spec = specs[type_id]
+        block = {"type": type_id, "label": spec["label"], "enabled": True}
+        for field_spec in spec["fields"]:
+            block[field_spec["key"]] = copy.deepcopy(field_spec["default"])
+        raw["sinks"][type_id] = block
+
+    cfg = validate_config_dict(raw)
+    assert cfg.sink == "markdown"
+    assert cfg.sinks["notecraft"]["enabled"] is True
+    assert cfg.sinks["notecraft"]["notebook"] == "Pushnote"
+    assert cfg.sinks["notecraft"]["section"] == "Daily"
+    assert cfg.sinks["notecraft"]["page_format"] == "cmgfm"
+    assert cfg.sinks["anchor"]["enabled"] is True
+    assert cfg.sinks["anchor"]["base_url"] == "http://localhost:3240"
+    assert cfg.sinks["anchor"]["token_file"] == "~/.config/pushnote/anchor.token"
+    assert cfg.sinks["anchor"]["tag"] == "voice"
+    assert cfg.sinks["anchor"]["timeout_s"] == 10.0
 
 
 def test_validate_config_dict_accepts_valid_roundtrip():
@@ -534,6 +574,15 @@ def test_parse_pactl_text_filters_monitors():
 
 
 def test_list_audio_sources_never_raises(monkeypatch):
+    import pushnote.probe as probe_mod
+
+    if sys.platform == "win32":
+
+        def no_sounddevice():
+            raise ImportError("sounddevice missing")
+
+        monkeypatch.setattr(probe_mod, "_sounddevice_module", no_sounddevice)
+
     def boom(*args, **kwargs):
         raise FileNotFoundError("pactl")
 

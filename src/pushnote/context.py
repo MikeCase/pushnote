@@ -8,6 +8,7 @@ snapshot builder — they simply contribute nothing.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
 import re
 import select
@@ -20,7 +21,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from . import paths
+from .procutil import no_window_kwargs
+
 log = logging.getLogger("pushnote.context")
+
+
+def _is_windows() -> bool:
+    return paths.is_windows()
+
 
 TERMINALS = {
     "konsole",
@@ -36,6 +45,27 @@ TERMINALS = {
     "terminator",
     "foot",
     "org.kde.konsole",
+    "windowsterminal",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "conhost",
+    "wezterm-gui",
+    "mintty",
+    "openconsole",
+}
+
+WINDOWS_SHELL_NAMES = {
+    "cmd",
+    "powershell",
+    "pwsh",
+    "bash",
+    "wsl",
+    "nu",
+    "fish",
+    "zsh",
+    "sh",
+    "git-bash",
 }
 
 SHELL_COMMS = {
@@ -85,6 +115,7 @@ def _run(cmd: list[str], timeout: float = 1.0) -> str | None:
             text=True,
             timeout=timeout,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -280,6 +311,184 @@ def extract_filename(title: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Windows window / process helpers (ctypes + optional psutil, best effort)
+# ---------------------------------------------------------------------------
+
+
+def windows_app_name(exe_path: str | None) -> str:
+    """Lowercase executable stem from a Windows image path."""
+    raw = str(exe_path or "").strip().strip('"')
+    if not raw:
+        return ""
+    base = ntpath.basename(raw.replace("/", "\\"))
+    stem, _ext = ntpath.splitext(base)
+    return stem.strip().lower()
+
+
+def normalize_windows_window(title: str, exe_path: str, pid: int | None = None) -> dict:
+    """Turn raw active-window details into provider data."""
+    info: dict = {}
+    title = str(title or "").strip()
+    if title:
+        info["title"] = title
+    app = windows_app_name(exe_path)
+    if app:
+        info["app"] = app
+    if pid:
+        try:
+            info["_win_pid"] = int(pid)
+        except (TypeError, ValueError):
+            pass
+    if exe_path:
+        info["_win_exe"] = str(exe_path)
+    return info
+
+
+def get_windows_active_window() -> dict:
+    """Active foreground window ``{title, exe, pid}`` via Win32 (Windows only)."""
+    if not _is_windows():
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [
+            wintypes.HWND,
+            wintypes.LPWSTR,
+            ctypes.c_int,
+        ]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [
+            wintypes.HWND,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        kernel32.OpenProcess.argtypes = [
+            wintypes.DWORD,
+            wintypes.BOOL,
+            wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return {}
+        length = int(user32.GetWindowTextLengthW(hwnd) or 0)
+        title = ""
+        if length > 0:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        pid_value = int(pid.value)
+        exe = ""
+        if pid_value:
+            handle = kernel32.OpenProcess(0x1000, False, pid_value)
+            if handle:
+                try:
+                    buf = ctypes.create_unicode_buffer(32768)
+                    size = wintypes.DWORD(len(buf))
+                    if kernel32.QueryFullProcessImageNameW(
+                        handle, 0, buf, ctypes.byref(size)
+                    ):
+                        exe = buf.value
+                finally:
+                    kernel32.CloseHandle(handle)
+        return {"title": title, "exe": exe, "pid": pid_value}
+    except Exception as exc:  # noqa: BLE001
+        log.debug("windows active window probe failed: %s", exc)
+        return {}
+
+
+def _safe_proc_cwd(proc) -> str:
+    try:
+        cwd = proc.cwd()
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(cwd or "")
+
+
+def _is_windows_system_dir(path: str) -> bool:
+    norm = str(path or "").replace("/", "\\").rstrip("\\").lower()
+    if not norm:
+        return True
+    windir = (
+        (os.environ.get("SystemRoot") or "C:\\Windows")
+        .replace("/", "\\")
+        .rstrip("\\")
+        .lower()
+    )
+    return (
+        norm == windir
+        or norm == windir + "\\system32"
+        or norm.endswith("\\windows\\system32")
+        and norm.startswith("c:")
+    )
+
+
+def windows_process_cwd(
+    pid: int | None, *, prefer_shell: bool = False, psutil_module=None
+) -> str:
+    """Best-effort cwd of a Windows process (shell descendant for terminals)."""
+    if not pid:
+        return ""
+    try:
+        pid_value = int(pid)
+    except (TypeError, ValueError):
+        return ""
+    if psutil_module is None:
+        try:
+            import psutil as psutil_module  # noqa: PLC0415
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        proc = psutil_module.Process(pid_value)
+    except Exception:  # noqa: BLE001
+        return ""
+    if prefer_shell:
+        try:
+            descendants = list(proc.children(recursive=True))
+        except Exception:  # noqa: BLE001
+            descendants = []
+        for child in descendants:
+            try:
+                name = str(child.name() or "").lower()
+            except Exception:  # noqa: BLE001
+                name = ""
+            stem = name[:-4] if name.endswith(".exe") else name
+            if stem in WINDOWS_SHELL_NAMES:
+                cwd = _safe_proc_cwd(child)
+                if cwd and not _is_windows_system_dir(cwd):
+                    return cwd
+        for child in reversed(descendants):
+            cwd = _safe_proc_cwd(child)
+            if cwd and not _is_windows_system_dir(cwd):
+                return cwd
+        own = _safe_proc_cwd(proc)
+        if own and not _is_windows_system_dir(own):
+            return own
+        return ""
+    return _safe_proc_cwd(proc)
+
+
+# ---------------------------------------------------------------------------
 # git
 # ---------------------------------------------------------------------------
 
@@ -309,7 +518,37 @@ def git_info(cwd: str, timeout: float = 2.0) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def windows_window_provider(data: dict) -> dict:
+    raw = get_windows_active_window()
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    return normalize_windows_window(
+        raw.get("title", ""), raw.get("exe", ""), raw.get("pid")
+    )
+
+
+def windows_terminal_provider(data: dict) -> dict:
+    app = str(data.get("app") or "").lower()
+    if not is_terminal(app):
+        return {}
+    cwd = windows_process_cwd(data.get("_win_pid"), prefer_shell=True)
+    return {"cwd": cwd} if cwd else {}
+
+
+def windows_app_provider(data: dict) -> dict:
+    app = str(data.get("app") or "").lower()
+    if is_terminal(app):
+        return {}
+    title = str(data.get("title") or "")
+    if not title:
+        return {}
+    fname = extract_filename(title)
+    return {"file": fname} if fname else {}
+
+
 def window_provider(data: dict) -> dict:
+    if _is_windows():
+        return windows_window_provider(data)
     win_id = get_active_window_id()
     if not win_id:
         return {}
@@ -332,6 +571,8 @@ def window_provider(data: dict) -> dict:
 
 
 def terminal_provider(data: dict) -> dict:
+    if _is_windows():
+        return windows_terminal_provider(data)
     cls = data.get("_wm_class", "")
     instance = data.get("_wm_instance", "")
     if not (is_terminal(cls) or is_terminal(instance)):
@@ -352,6 +593,8 @@ def terminal_provider(data: dict) -> dict:
 
 def app_provider(data: dict) -> dict:
     """Non-terminal apps: filename from title, cwd from process."""
+    if _is_windows():
+        return windows_app_provider(data)
     cls = data.get("_wm_class", "")
     instance = data.get("_wm_instance", "")
     if is_terminal(cls) or is_terminal(instance):
@@ -395,6 +638,7 @@ SELECTION_TIMEOUT_S = 0.3
 
 BROWSER_TOKENS = (
     "brave",
+    "brave-browser",
     "chromium",
     "chrome",
     "google-chrome",
@@ -407,6 +651,7 @@ BROWSER_TOKENS = (
     "vivaldi",
     "opera",
     "microsoft-edge",
+    "msedge",
 )
 _TITLE_BROWSER_MARKERS = (
     "- brave",
@@ -527,6 +772,7 @@ def _read_primary_xsel(timeout_ms: int = 300) -> str:
             capture_output=True,
             timeout=1.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -537,6 +783,9 @@ def _read_primary_xsel(timeout_ms: int = 300) -> str:
 
 def read_primary_selection(timeout: float = SELECTION_TIMEOUT_S) -> str:
     """Read the X11 PRIMARY selection; empty string if unavailable."""
+    if _is_windows():
+        # Windows selection (UIA/clipboard) is a later enhancement.
+        return ""
     try:
         import Xlib  # noqa: F401, PLC0415
     except Exception:  # noqa: BLE001

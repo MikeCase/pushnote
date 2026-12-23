@@ -1,20 +1,32 @@
 [project]
 name = "pushnote"
-version = "0.1.0"
+version = "0.2.0"
 description = "Push-to-talk scratchpad daemon"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.12"
 dependencies = [
     "faster-whisper>=1.1",
     "numpy>=1.26",
-    "python-xlib>=0.33",
+    "python-xlib>=0.33; sys_platform != 'win32'",
+    "psutil; sys_platform == 'win32'",
+    "sounddevice>=0.5; sys_platform == 'win32'",
     "tomli-w>=1.0",
 ]
 
 [project.scripts]
 pushnote = "pushnote.cli:main"
 
+[project.optional-dependencies]
+# CUDA runtime DLLs for faster-whisper/CTranslate2 on Windows (not needed on Linux).
+gpu-win = [
+    "nvidia-cublas-cu12; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12; sys_platform == 'win32'",
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'win32'",
+]
+
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]

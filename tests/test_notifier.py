@@ -28,6 +28,23 @@ def clean_env(monkeypatch):
 
 
 def write_py_script(path: Path, body: str) -> Path:
+    if sys.platform == "win32":
+        body_path = path.with_name(path.name + ".py")
+        body_path.write_text(
+            "import os, sys\n"
+            "sys.argv[0] = os.environ.get('PUSHNOTE_SCRIPT_ARGV0', sys.argv[0])\n"
+            + body
+            + "\n",
+            encoding="utf-8",
+        )
+        launcher = path.with_name(path.name + ".cmd")
+        launcher.write_text(
+            "@echo off\r\n"
+            'set "PUSHNOTE_SCRIPT_ARGV0=%~f0"\r\n'
+            f'"{sys.executable}" "%~dp0{body_path.name}" %*\r\n',
+            encoding="utf-8",
+        )
+        return launcher
     path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -378,6 +395,7 @@ def test_resolve_overlay_bin_env_override(tmp_path, monkeypatch):
     assert resolve_overlay_bin(str(tmp_path / "missing2")) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX overlay search paths")
 def test_resolve_overlay_bin_search_order(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(notifier_mod, "repo_root", lambda: tmp_path)

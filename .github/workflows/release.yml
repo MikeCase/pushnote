@@ -104,3 +104,117 @@ jobs:
             dist/pushnote-linux-x86_64.tar.gz
             dist/pushnote_*_amd64.deb
             dist/SHA256SUMS
+
+  windows:
+    runs-on: windows-latest
+    needs: release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Set up Rust toolchain (pinned by overlay/rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.99.1"
+
+      - name: Build Python wheel
+        run: uv build --wheel --out-dir dist
+
+      - name: Build overlay and tray
+        working-directory: overlay
+        run: cargo build --release
+
+      - name: Assemble release zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $m = Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "could not read version from pyproject.toml" }
+          $version = $m.Matches[0].Groups[1].Value
+          $stage = Join-Path $env:RUNNER_TEMP "pushnote-win-$version"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin"), (Join-Path $stage "scripts") | Out-Null
+          Copy-Item -LiteralPath "overlay/target/release/pushnote-overlay.exe" -Destination (Join-Path $stage "bin/pushnote-overlay.exe")
+          Copy-Item -LiteralPath "overlay/target/release/pushnote-tray.exe" -Destination (Join-Path $stage "bin/pushnote-tray.exe")
+          $whl = Get-ChildItem -LiteralPath "dist" -Filter "pushnote-$version-*.whl" -File | Select-Object -First 1
+          if (-not $whl) { throw "no wheel matching pushnote-$version-*.whl in dist" }
+          Copy-Item -LiteralPath $whl.FullName -Destination (Join-Path $stage $whl.Name)
+          Copy-Item -LiteralPath "scripts/install.ps1" -Destination (Join-Path $stage "scripts/install.ps1")
+          Copy-Item -LiteralPath "LICENSE" -Destination (Join-Path $stage "LICENSE")
+          Copy-Item -LiteralPath "THIRD_PARTY_NOTICES.md" -Destination (Join-Path $stage "THIRD_PARTY_NOTICES.md")
+
+          $files = @("bin/pushnote-overlay.exe", "bin/pushnote-tray.exe", $whl.Name)
+          $lines = New-Object System.Collections.Generic.List[string]
+          foreach ($rel in $files) {
+            $path = Join-Path $stage ($rel -replace '/', '\')
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "missing staged file: $rel" }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash
+            $line = "{0}  {1}" -f $hash, $rel
+            $lines.Add($line)
+            Write-Host $line
+          }
+          [IO.File]::WriteAllLines((Join-Path $stage "SHA256SUMS"), $lines, [Text.Encoding]::ASCII)
+
+          $zipOut = "dist/pushnote-windows-x86_64.zip"
+          if (Test-Path -LiteralPath $zipOut) { Remove-Item -LiteralPath $zipOut -Force }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipOut -CompressionLevel Optimal
+          $zip = Get-Item -LiteralPath $zipOut
+          if ($zip.Length -le 0) { throw "zip is empty" }
+          Write-Host ("built {0} ({1:N0} bytes)" -f $zip.FullName, $zip.Length)
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Pinned Inno Setup 6 (6.7.4); install per-user under RUNNER_TEMP.
+          $innoVer = '6.7.4'
+          $innoDir = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          $iscc = Join-Path $innoDir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $innoSetup = Join-Path $env:RUNNER_TEMP "innosetup-$innoVer.exe"
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-$innoVer.exe"
+            Invoke-WebRequest -Uri $url -OutFile $innoSetup -UseBasicParsing
+            $proc = Start-Process -FilePath $innoSetup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$innoDir`"" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Inno Setup installer failed with exit code $($proc.ExitCode)" }
+          }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC.exe not found at $iscc" }
+          $m = Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "could not read version from pyproject.toml" }
+          $version = $m.Matches[0].Groups[1].Value
+          $repo = (Get-Location).Path
+          & $iscc "/DAppVersion=$version" "/DRepoRoot=$repo" "packaging/windows/pushnote.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = "dist/Pushnote-Setup-$version.exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "installer not found: $setup" }
+          $exe = Get-Item -LiteralPath $setup
+          if ($exe.Length -le 0) { throw "installer is empty: $setup" }
+          Write-Host ("built {0} ({1:N0} bytes)" -f $exe.FullName, $exe.Length)
+
+      - name: Determine release tag
+        id: tag
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif ($env:INPUT_TAG) {
+            $tag = $env:INPUT_TAG
+          } else {
+            $m = Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+            if (-not $m) { throw "could not read version from pyproject.toml" }
+            $tag = "v" + $m.Matches[0].Groups[1].Value
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish Windows release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          files: |
+            dist/pushnote-windows-x86_64.zip
+            dist/Pushnote-Setup-*.exe

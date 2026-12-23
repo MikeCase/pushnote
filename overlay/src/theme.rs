@@ -5,13 +5,15 @@
 //!
 //! Fira Sans carries the spoken part (the transcript, buttons, hints); IBM Plex Mono carries the
 //! machine-made parts (context chips, keycaps). Both are installed system fonts, named in
-//! `AppSpec::families`; nothing is bundled.
+//! `AppSpec::families` with platform fallbacks; nothing is bundled.
 
 use rune::{oklch, Color, TextStyle};
 
-/// CSS family lists resolved from the system through fontconfig, with sane fallbacks.
-pub const SANS: &str = "Fira Sans, Noto Sans, sans-serif";
-pub const MONO: &str = "IBM Plex Mono, Fira Mono, ui-monospace";
+/// CSS family lists resolved from the system fonts, with fallbacks for each platform. Fira Sans
+/// and IBM Plex Mono are the intended faces; Windows falls back to Segoe UI and Consolas
+/// (Cascadia Mono when installed), so text renders even where the pair isn't installed.
+pub const SANS: &str = "Fira Sans, Noto Sans, Segoe UI, sans-serif";
+pub const MONO: &str = "IBM Plex Mono, Fira Mono, Cascadia Mono, Consolas, ui-monospace, monospace";
 
 // ---------------------------------------------------------------- surface
 

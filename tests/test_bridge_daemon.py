@@ -170,6 +170,7 @@ def capture(sock, audio):
 def test_daemon_snapshot_gets_browser_url_and_selection(tmp_path, monkeypatch):
     import pushnote.context as context_mod
 
+    monkeypatch.setattr(context_mod, "_is_windows", lambda: False)
     monkeypatch.setattr(context_mod, "get_active_window_id", lambda: "0x1")
     monkeypatch.setattr(
         context_mod,
@@ -220,6 +221,7 @@ def test_daemon_snapshot_gets_browser_url_and_selection(tmp_path, monkeypatch):
 def test_daemon_non_browser_ignores_bridge_url(tmp_path, monkeypatch):
     import pushnote.context as context_mod
 
+    monkeypatch.setattr(context_mod, "_is_windows", lambda: False)
     monkeypatch.setattr(context_mod, "get_active_window_id", lambda: "0x1")
     monkeypatch.setattr(
         context_mod,

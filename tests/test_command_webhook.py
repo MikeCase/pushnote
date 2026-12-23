@@ -17,6 +17,23 @@ from pushnote.sinks.webhook import WebhookSink
 
 
 def write_script(path: Path, body: str) -> Path:
+    if sys.platform == "win32":
+        body_path = path.with_name(path.name + ".py")
+        body_path.write_text(
+            "import os, sys\n"
+            "sys.argv[0] = os.environ.get('PUSHNOTE_SCRIPT_ARGV0', sys.argv[0])\n"
+            + body
+            + "\n",
+            encoding="utf-8",
+        )
+        launcher = path.with_suffix(".cmd")
+        launcher.write_text(
+            "@echo off\r\n"
+            'set "PUSHNOTE_SCRIPT_ARGV0=%~f0"\r\n'
+            f'"{sys.executable}" "%~dp0{body_path.name}" %*\r\n',
+            encoding="utf-8",
+        )
+        return launcher
     path.write_text(f"#!{sys.executable}\n{body}\n", encoding="utf-8")
     path.chmod(0o755)
     return path
@@ -87,7 +104,8 @@ def test_command_sink_expands_home_in_executable(tmp_path, monkeypatch):
         f"import sys; open({str(out)!r},'w').write(sys.stdin.read())",
     )
     monkeypatch.setenv("HOME", str(home))
-    sink = CommandSink(command="~/bin/tool extra", timeout_s=5)
+    tool = "~/bin/tool.cmd" if sys.platform == "win32" else "~/bin/tool"
+    sink = CommandSink(command=f"{tool} extra", timeout_s=5)
     sink.add_note(make_note())
     assert out.is_file()
 
@@ -268,7 +286,7 @@ def test_command_and_webhook_via_instance_factory(tmp_path):
     out = tmp_path / "out.json"
     script = write_script(
         tmp_path / "sink.py",
-        f"import sys; open({str(out)!r},'w').write(sys.stdin.read())",
+        f"import sys; open({str(out)!r},'w',encoding='utf-8').write(sys.stdin.read())",
     )
     cfg = Config(
         sink="cmd",

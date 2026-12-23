@@ -830,7 +830,7 @@ fn keep_dir_row(s: &State) -> El {
             .error(error.is_some()),
     );
     let mut control = col().gap(4.0).items_end().child(field);
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::ui::home_dir();
     if let Some(resolved) = expand_home(&s.draft.keep_dir.text, &home) {
         control = control.child(
             text(format!("→ {resolved}"))

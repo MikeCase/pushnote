@@ -54,6 +54,18 @@ contents:
     dst: /usr/share/icons/hicolor
     file_info:
       mode: 0644
+  - src: "@STAGE@/usr/share/doc/pushnote/LICENSE"
+    dst: /usr/share/doc/pushnote/LICENSE
+    file_info:
+      mode: 0644
+  - src: "@STAGE@/usr/share/doc/pushnote/THIRD_PARTY_NOTICES.md"
+    dst: /usr/share/doc/pushnote/THIRD_PARTY_NOTICES.md
+    file_info:
+      mode: 0644
+  - src: "@STAGE@/usr/share/doc/pushnote/copyright"
+    dst: /usr/share/doc/pushnote/copyright
+    file_info:
+      mode: 0644
 scripts:
   postinstall: "@SCRIPTS@/deb-postinst.sh"
   preremove: "@SCRIPTS@/deb-prerm.sh"

@@ -284,13 +284,26 @@ fn sidebar_foot(s: &State) -> El {
     )
 }
 
+/// The user's home folder: `$HOME` on Linux/macOS, `$USERPROFILE` on Windows.
+pub fn home_dir() -> String {
+    for name in ["HOME", "USERPROFILE"] {
+        if let Ok(home) = std::env::var(name)
+            && !home.is_empty()
+        {
+            return home;
+        }
+    }
+    String::new()
+}
+
 fn display_path(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() => match path.strip_prefix(&home) {
-            Some(rest) => format!("~{rest}"),
-            None => path.to_owned(),
-        },
-        _ => path.to_owned(),
+    let home = home_dir();
+    if home.is_empty() {
+        return path.to_owned();
+    }
+    match path.strip_prefix(&home) {
+        Some(rest) => format!("~{rest}"),
+        None => path.to_owned(),
     }
 }
 

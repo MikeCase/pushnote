@@ -48,7 +48,8 @@ Decisions already made (from the intake):
    change — pick in build; the indicator must be visible without stealing
    focus). Optional soft blip on start/stop.
 2. Speak. Press the hotkey again to stop. (A silence timeout can auto-stop
-   after ~2s of no speech, and a hard cap at 5 minutes.)
+   after ~2s of no speech, and a hard cap at 5 minutes. A manual stop keeps
+   and transcribes the capture even below `speech_threshold`, down to 0.3 s.)
 3. Transcription runs on the 4060 with a prompt biased by the context snapshot
    taken at press time. Target: under ~2s for a 20-second note, model kept warm
    in the daemon.
@@ -107,6 +108,10 @@ with a cheap regex.
 - **Engine:** `faster-whisper` (CTranslate2) on CUDA, `float16`, model
   `large-v3-turbo` (fallback `distil-large-v3` or CPU `small` if CUDA misbehaves).
   The model stays loaded in the daemon — cold load is the only slow part.
+  On Windows the `nvidia-*-cu12` wheel DLL dirs (`cublas`, `cudnn`,
+  `cuda_nvrtc`) are registered with `os.add_dll_directory` + `PATH` before
+  loading for a non-CPU device (`src/pushnote/cuda_dll.py`); `gpu-win` extra
+  in `pyproject.toml`, CPU fallback unchanged.
 - **Audio path:** capture 16 kHz mono s16 from the configured PipeWire source
   via `pw-record` (verified in M0 — see below). Buffer in memory to a temp WAV
   in `$XDG_RUNTIME_DIR/pushnote/`.
@@ -170,8 +175,9 @@ One bullet per capture, appended to today's daily note. Rendered form:
   daily note is one note titled `Voice notes — 2026-12-22`, created on the first
   capture of the day, with each bullet appended to its content (Quill Delta).
   See §7.2.
-- *Markdown folder* (fallback/default until integrations are trusted):
-  `~/notes/daily/2026-12-22.md`, create-on-demand, append atomically.
+- *Markdown folder* (the default; Notecraft and Anchor are added through
+  Settings → Add notes app): `~/notes/daily/2026-12-22.md`, create-on-demand,
+  append atomically.
 
 ## 7. Sinks
 
@@ -185,7 +191,7 @@ where `note = { id (uuid), created_at, text, context{app, title, repo, branch, f
 The uuid is the idempotency key: a retry must never duplicate a bullet.
 
 **One sink at a time, switchable.** The default destination is a single
-config setting (`sink = "notecraft"`), overridable per note in the preview.
+config setting (`sink = "markdown"`), overridable per note in the preview.
 Simultaneous fan-out (writing the same note to two apps) is supported by the
 router shape but off by default — duplicated notes mean two copies to keep in
 sync and a preview that can't show you where it actually landed. The router
@@ -211,7 +217,7 @@ def register(name: str):
     return deco
 
 def create_sink(cfg) -> NoteSink:
-    # cfg.sink = "notecraft"; per-sink block is [sinks.notecraft]
+    # cfg.sink = "markdown"; per-sink block is [sinks.markdown]
     return _SINKS[cfg.sink](cfg.sinks[cfg.sink])
 ```
 
@@ -319,6 +325,9 @@ URL. Optional later: tag captures `voice` so they're filterable.
 - **Toasts:** `notifier.popup` prefers `gdbus` → org.freedesktop.Notifications
   (kdialog's passive popup exits instantly on Plasma 5.27), then kdialog,
   then notify-send.
+- **Windows:** no kdialog, so `preview.mode` is restricted to `overlay`,
+  `auto`, or `none`; when the overlay binary is missing, preview falls back to
+  save-as-is. Desktop notifications are log-only for now.
 - **Rune caveats:** v0.0.1, months old, pre-release, not on crates.io —
   consumed by git rev, API moves under you, issues-only contribution model,
   docs site is private (source + README are the manual). Pin a rev and bump
@@ -362,7 +371,7 @@ URL. Optional later: tag captures `voice` so they're filterable.
 
 | Case | Handling |
 |---|---|
-| Silent clip / mic muted | VAD finds no speech → toast "nothing captured", discard, no preview |
+| Silent clip / mic muted | No speech detected → toast "nothing captured", discard, no preview. Manual stop keeps ≥0.3 s even below threshold |
 | STT error / CUDA unavailable | Fall back to CPU model; keep wav; Retry in preview |
 | Whisper mangles an identifier | Prompt bias + editable preview + per-repo glossary |
 | Focus changed between press and preview | Context is snapshotted at press; preview shows what was attached |
@@ -391,7 +400,8 @@ URL. Optional later: tag captures `voice` so they're filterable.
   destination picker (click the `→ Notecraft ⌄` pill or `Ctrl+D` to cycle
   Notecraft → Anchor → Markdown for one note; the chosen sink is what the
   outbox records). Markdown sink got an invisible `pushnote:id` marker for
-  retry idempotency. Default sink stays `notecraft`.
+  retry idempotency. Default sink is `markdown`; Notecraft and Anchor are
+  opt-in via Settings → Add notes app.
 - **M4 — polish (done):** `pushnote-tray` (second Rune binary, systemd user
   unit) with StatusNotifierItem tray (status, Settings…, Retry queued notes,
   Quit), a full-config Settings window driven by `config.get`/`config.set`
@@ -432,8 +442,10 @@ size they'd be structure without a problem to solve.
 
 ## 13. Resolved decisions
 
-1. **Default sink:** Notecraft. The preview can still override per note; this
-   just decides where Enter sends it.
+1. **Default sink:** Markdown folder. A fresh install writes one markdown
+   sink; Notecraft and Anchor are added later with Settings → Add notes app.
+   The preview can still override per note; this just decides where Enter
+   sends it.
 2. **Notecraft layout:** a `Daily` section with one page per day (title
    `YYYY-MM-DD`), created on the first note of the day. Not a single Inbox.
 3. **Anchor shape:** one rolling `Voice notes — YYYY-MM-DD` note per day, with
