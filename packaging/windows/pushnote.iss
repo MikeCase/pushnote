@@ -1,7 +1,7 @@
 ; Pushnote per-user Windows installer (Inno Setup 6, Unicode).
 ;
 ; Build from the repository root:
-;   ISCC.exe /DAppVersion=0.2.2 /DRepoRoot=C:\path\to\pushnote packaging\windows\pushnote.iss
+;   ISCC.exe /DAppVersion=0.2.3 /DRepoRoot=C:\path\to\pushnote packaging\windows\pushnote.iss
 ;
 ; The setup carries the same payload as the release zip
 ; (dist\pushnote-windows-x86_64.zip) and drives scripts\install.ps1 for the
@@ -10,7 +10,7 @@
 ; user PATH entry, Startup + Start Menu shortcuts, config/state untouched.
 
 #ifndef AppVersion
-  #define AppVersion "0.2.2"
+  #define AppVersion "0.2.3"
 #endif
 
 #ifndef RepoRoot

@@ -73,7 +73,7 @@ Download `pushnote_<version>_amd64.deb` from
 [Releases](https://github.com/MikeCase/pushnote/releases/latest) and:
 
 ```sh
-sudo apt install ./pushnote_0.2.2_amd64.deb
+sudo apt install ./pushnote_0.2.3_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now pushnote.service pushnote-tray.service
 ```
