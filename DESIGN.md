@@ -263,6 +263,10 @@ notebooks folder. On Windows the NoteCraft app installs `notecraft-cli.exe` in
 `C:\Program Files\NoteCraft` without adding it to `PATH`, so the CLI is resolved
 at call time from `PATH` first and then from NoteCraft's default install folders
 (see `resolve_notecraft_cli` in `sinks/notecraft.py`, reused by `doctor`).
+`notecraft-cli` writes UTF-8, including em dashes/middle dots/ellipses in page
+bodies, so its subprocess output is decoded as UTF-8 (`errors="replace"`) on
+every OS — decoding with the Windows ANSI code page (cp1252) makes `page.load`
+produce mojibake and `page.save` fail its `expected_body` check forever.
 
 ### 7.2 Anchor (self-hosted)
 

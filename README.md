@@ -198,9 +198,13 @@ At hotkey press Pushnote snapshots:
   (`WM_CLASS`, `_NET_WM_NAME`).
 - **Terminal / editor**: the foreground process's cwd → git repo, branch, and
   filename from the window title.
-- **Selected text**: the current X11 PRIMARY selection (mouse drags and most
-  keyboard selections), capped at 1000 chars. Shown as a `selection “…”` chip
-  and saved as a markdown blockquote under the bullet.
+- **Selected text**: on Linux, the X11 PRIMARY selection (mouse drags and most
+  keyboard selections), read via Xlib with `xsel` fallback (which handles INCR
+  large selections); on Windows, Pushnote briefly copies the focused app's
+  selection with Ctrl+C, reads the clipboard, and restores the previous text
+  clipboard (see [Windows notes](#windows-notes)). Capped at 1000 chars. Shown
+  as a `selection “…”` chip and saved as a markdown blockquote under the
+  bullet.
 - **Browser URL**: X11 doesn't expose a tab's URL, so the optional MV3 extension
   in [`browser-extension/`](browser-extension/) reports the active `http(s)` tab
   to a loopback-only bridge (`127.0.0.1:3947`; requires the extension and skips
@@ -424,6 +428,16 @@ On Windows there is no kdialog, so `preview.mode` accepts `overlay`, `auto`,
 or `none` only (`kdialog` is rejected by config validation). When no overlay
 binary is available, preview falls back to save-as-is. Desktop notifications
 are log-only for now.
+
+Selected text on Windows uses the clipboard: when the hotkey fires, Pushnote
+waits for the hotkey modifiers to be released, saves any previous clipboard
+text, sends Ctrl+C to the foreground app, reads the copied text, and restores
+the saved text. It skips capture when a Pushnote window is focused. Caveats:
+it doesn't work in elevated apps (Windows UIPI blocks input injection from a
+non-elevated process) or in apps that don't implement Ctrl+C; some editors
+copy the current line when nothing is selected; and non-text clipboard formats
+(images, files) can't be restored. If the clipboard had no text before, the
+copied selection stays in the clipboard.
 
 GPU transcription on Windows is optional. faster-whisper needs NVIDIA's CUDA
 runtime DLLs (`cublas64_12.dll`, `cudnn64_9.dll`), which CTranslate2 can't find

@@ -425,6 +425,10 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
 - After editing, the tray has no hot reload: restart the service.
 - On Windows the text falls back from Fira Sans / IBM Plex Mono to Segoe UI / Consolas (or
   Cascadia Mono when installed); `AppSpec::families` carries the full fallback lists.
+- On Windows, selected-text capture in the daemon briefly copies with Ctrl+C and restores the
+  previous text clipboard; it skips when the foreground window belongs to Pushnote
+  (Settings/overlay/tray), waits for the hotkey modifiers to release before copying, and can't
+  restore non-text clipboard formats (see Windows notes in README).
 - On Windows the Settings window can open behind the foreground app when the tray was started
   by Task Scheduler or another non-foreground launcher, because Windows' foreground lock
   restricts `SetForegroundWindow`; opening it from the tray menu or a foreground terminal brings

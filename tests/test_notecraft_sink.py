@@ -875,3 +875,26 @@ def test_integration_real_cli_html_page(tmp_path):
     assert body.count("<ul>") == 1
     assert body.count("<li ") == 2
     assert "08:15" in body and "08:16" in body
+
+
+def test_subprocess_runner_passes_utf8_encoding(monkeypatch):
+    captured = {}
+
+    class CP:
+        returncode = 0
+        stdout = "14:00 — ok · …\n"
+        stderr = ""
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return CP()
+
+    monkeypatch.setattr(notecraft_mod, "resolve_notecraft_cli", lambda: None)
+    monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
+    result = notecraft_mod._subprocess_runner(["notecraft-cli", "tree"], 2.0)
+    assert result.returncode == 0
+    assert result.stdout == "14:00 — ok · …\n"
+    assert captured["kwargs"]["text"] is True
+    assert captured["kwargs"]["encoding"] == "utf-8"
+    assert captured["kwargs"]["errors"] == "replace"

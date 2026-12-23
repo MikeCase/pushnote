@@ -1580,11 +1580,20 @@ def test_windows_selection_is_safe_noop(win, monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("X11 selection path must not run on Windows")
 
+    calls = []
+
+    def fake_windows_reader(pid=None):
+        calls.append(pid)
+        return ""
+
     monkeypatch.setattr(context_mod, "_read_primary_xlib", boom)
     monkeypatch.setattr(context_mod, "_read_primary_xsel", boom)
+    monkeypatch.setattr(context_mod, "_windows_read_selection", fake_windows_reader)
     assert context_mod.read_primary_selection() == ""
     assert context_mod.selection_provider({"app": "code"}) == {}
     assert context_mod.selection_provider({"app": "pushnote-overlay"}) == {}
+    assert context_mod.selection_provider({"app": "code", "_win_pid": 77}) == {}
+    assert calls == [None, None, 77]
     # Still registered as a default provider.
     assert context_mod.selection_provider in context_mod.DEFAULT_PROVIDERS
 
@@ -1920,6 +1929,9 @@ def test_notecraft_runner_gets_no_window(win, monkeypatch):
     assert result.returncode == 0
     assert captured["argv"] == ["notecraft-cli", "tree"]
     assert captured["kwargs"]["creationflags"] == _expected_no_window_flag()
+    assert captured["kwargs"]["text"] is True
+    assert captured["kwargs"]["encoding"] == "utf-8"
+    assert captured["kwargs"]["errors"] == "replace"
 
 
 def test_notifier_popup_popen_gets_no_window(win, monkeypatch):

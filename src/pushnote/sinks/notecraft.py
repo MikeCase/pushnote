@@ -100,6 +100,8 @@ def _subprocess_runner(argv: list[str], timeout: float) -> CliResult:
         command,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         check=False,
         **no_window_kwargs(),

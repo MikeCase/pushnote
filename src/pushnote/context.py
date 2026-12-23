@@ -113,6 +113,8 @@ def _run(cmd: list[str], timeout: float = 1.0) -> str | None:
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
             **no_window_kwargs(),
@@ -695,6 +697,7 @@ def _read_primary_xlib(timeout: float = SELECTION_TIMEOUT_S) -> str:
         for target_name in (
             "UTF8_STRING",
             "text/plain;charset=utf-8",
+            "text/plain",
             "STRING",
             "TEXT",
         ):
@@ -781,17 +784,438 @@ def _read_primary_xsel(timeout_ms: int = 300) -> str:
     return cp.stdout.decode("utf-8", "replace")
 
 
-def read_primary_selection(timeout: float = SELECTION_TIMEOUT_S) -> str:
-    """Read the X11 PRIMARY selection; empty string if unavailable."""
-    if _is_windows():
-        # Windows selection (UIA/clipboard) is a later enhancement.
+_MAX_CLIPBOARD_SELECTION_CHARS = 4000
+_MODIFIER_VKS = (
+    0x11,  # VK_CONTROL
+    0x12,  # VK_MENU (Alt)
+    0x10,  # VK_SHIFT
+    0x5B,  # VK_LWIN
+    0x5C,  # VK_RWIN
+)
+_VK_C = 0x43
+_KEYEVENTF_KEYUP = 0x0002
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+_MODIFIER_WAIT_S = 0.18
+_COPY_WAIT_S = 0.2
+_CLIPBOARD_POLL_S = 0.01
+
+
+def _decode_clipboard_text(raw: bytes) -> str:
+    """Decode CF_UNICODETEXT bytes (UTF-16LE, NUL-terminated) into a str."""
+    if not raw:
         return ""
+    if len(raw) % 2:
+        raw = raw[:-1]
+    return raw.decode("utf-16-le", "replace").rstrip("\x00")
+
+
+def _encode_clipboard_text(text: str) -> bytes:
+    """Encode a str for CF_UNICODETEXT (UTF-16LE plus trailing NUL)."""
+    return str(text or "").encode("utf-16-le") + b"\x00\x00"
+
+
+def _wait_modifiers_released(
+    key_down: Callable[[int], bool],
+    *,
+    timeout: float = _MODIFIER_WAIT_S,
+    interval: float = _CLIPBOARD_POLL_S,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Wait until Ctrl/Alt/Shift/Win are up; False if still held at deadline."""
+    deadline = clock() + max(0.0, timeout)
+    while True:
+        try:
+            held = any(bool(key_down(vk)) for vk in _MODIFIER_VKS)
+        except Exception:  # noqa: BLE001
+            return False
+        if not held:
+            return True
+        if clock() >= deadline:
+            return False
+        sleep(interval)
+
+
+def _capture_selection_via_copy(
+    *,
+    key_down: Callable[[int], bool],
+    clipboard_text: Callable[[], str],
+    sequence: Callable[[], int],
+    send_copy: Callable[[], None],
+    set_clipboard_text: Callable[[str], None],
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    modifier_wait: float = _MODIFIER_WAIT_S,
+    copy_wait: float = _COPY_WAIT_S,
+    poll_interval: float = _CLIPBOARD_POLL_S,
+) -> str:
+    """Copy the focused app's selection with Ctrl+C and restore prior clipboard text.
+
+    Refuses to inject keys while the hotkey modifiers are still held, waits for
+    the clipboard sequence number to change (no change means nothing was
+    copied, e.g. no selection), reads the copied Unicode text, and restores a
+    previous Unicode-text clipboard. When the clipboard held no text before,
+    the copied selection is left in place (non-text formats such as images
+    cannot be restored by this method). Never raises; returns "" on failure.
+    """
+    try:
+        if not _wait_modifiers_released(
+            key_down,
+            timeout=modifier_wait,
+            interval=poll_interval,
+            clock=clock,
+            sleep=sleep,
+        ):
+            return ""
+        try:
+            original = clipboard_text() or ""
+        except Exception:  # noqa: BLE001
+            original = ""
+        try:
+            before = sequence()
+        except Exception:  # noqa: BLE001
+            return ""
+        try:
+            send_copy()
+        except Exception:  # noqa: BLE001
+            return ""
+        deadline = clock() + max(0.0, copy_wait)
+        while True:
+            try:
+                current = sequence()
+            except Exception:  # noqa: BLE001
+                return ""
+            if current != before:
+                break
+            if clock() >= deadline:
+                return ""
+            sleep(poll_interval)
+        try:
+            copied = clipboard_text() or ""
+        except Exception:  # noqa: BLE001
+            copied = ""
+        if original:
+            try:
+                set_clipboard_text(original)
+            except Exception:  # noqa: BLE001
+                pass
+        if len(copied) > _MAX_CLIPBOARD_SELECTION_CHARS:
+            copied = copied[:_MAX_CLIPBOARD_SELECTION_CHARS]
+        return copied
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _is_own_window_pid(fg_pid, current_pid, active_pid=None) -> bool:
+    """True when the foreground/snapshot pid belongs to the current process."""
+    try:
+        own = int(current_pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if own <= 0:
+        return False
+    for candidate in (fg_pid, active_pid):
+        try:
+            if candidate is not None and int(candidate) == own:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+class _Win32SelectionBackend:
+    """Thin ctypes wrapper for clipboard/Ctrl+C selection capture."""
+
+    def __init__(self, ctypes_mod, wintypes, user32, kernel32):
+        self._ctypes = ctypes_mod
+        self._wintypes = wintypes
+        self._user32 = user32
+        self._kernel32 = kernel32
+        self._configure()
+
+    def _configure(self) -> None:
+        ct = self._ctypes
+        wt = self._wintypes
+        u = self._user32
+        k = self._kernel32
+        handle = getattr(wt, "HGLOBAL", wt.HANDLE)
+        u.GetForegroundWindow.argtypes = []
+        u.GetForegroundWindow.restype = wt.HWND
+        u.GetWindowThreadProcessId.argtypes = [wt.HWND, ct.POINTER(wt.DWORD)]
+        u.GetWindowThreadProcessId.restype = wt.DWORD
+        u.GetAsyncKeyState.argtypes = [ct.c_int]
+        u.GetAsyncKeyState.restype = ct.c_short
+        u.OpenClipboard.argtypes = [wt.HWND]
+        u.OpenClipboard.restype = wt.BOOL
+        u.CloseClipboard.argtypes = []
+        u.CloseClipboard.restype = wt.BOOL
+        u.EmptyClipboard.argtypes = []
+        u.EmptyClipboard.restype = wt.BOOL
+        u.GetClipboardData.argtypes = [wt.UINT]
+        u.GetClipboardData.restype = wt.HANDLE
+        u.SetClipboardData.argtypes = [wt.UINT, wt.HANDLE]
+        u.SetClipboardData.restype = wt.HANDLE
+        u.IsClipboardFormatAvailable.argtypes = [wt.UINT]
+        u.IsClipboardFormatAvailable.restype = wt.BOOL
+        u.GetClipboardSequenceNumber.argtypes = []
+        u.GetClipboardSequenceNumber.restype = wt.DWORD
+        k.GetCurrentProcessId.argtypes = []
+        k.GetCurrentProcessId.restype = wt.DWORD
+        k.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+        k.OpenProcess.restype = wt.HANDLE
+        k.QueryFullProcessImageNameW.argtypes = [
+            wt.HANDLE,
+            wt.DWORD,
+            wt.LPWSTR,
+            ct.POINTER(wt.DWORD),
+        ]
+        k.QueryFullProcessImageNameW.restype = wt.BOOL
+        k.CloseHandle.argtypes = [wt.HANDLE]
+        k.CloseHandle.restype = wt.BOOL
+        k.GlobalAlloc.argtypes = [wt.UINT, ct.c_size_t]
+        k.GlobalAlloc.restype = handle
+        k.GlobalLock.argtypes = [handle]
+        k.GlobalLock.restype = ct.c_void_p
+        k.GlobalUnlock.argtypes = [handle]
+        k.GlobalUnlock.restype = wt.BOOL
+        k.GlobalSize.argtypes = [handle]
+        k.GlobalSize.restype = ct.c_size_t
+        k.GlobalFree.argtypes = [handle]
+        k.GlobalFree.restype = handle
+        self._define_inputs()
+
+    def _define_inputs(self) -> None:
+        ct = self._ctypes
+        wt = self._wintypes
+        ULONG_PTR = ct.c_size_t
+
+        class KEYBDINPUT(ct.Structure):
+            _fields_ = [
+                ("wVk", wt.WORD),
+                ("wScan", wt.WORD),
+                ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD),
+                ("dwExtraInfo", ULONG_PTR),
+            ]
+
+        class MOUSEINPUT(ct.Structure):
+            _fields_ = [
+                ("dx", wt.LONG),
+                ("dy", wt.LONG),
+                ("mouseData", wt.DWORD),
+                ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD),
+                ("dwExtraInfo", ULONG_PTR),
+            ]
+
+        class INPUTUNION(ct.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+        class INPUT(ct.Structure):
+            _fields_ = [("type", wt.DWORD), ("u", INPUTUNION)]
+
+        self._KEYBDINPUT = KEYBDINPUT
+        self._INPUT = INPUT
+        self._user32.SendInput.argtypes = [wt.UINT, ct.POINTER(INPUT), ct.c_int]
+        self._user32.SendInput.restype = wt.UINT
+
+    def key_down(self, vk: int) -> bool:
+        try:
+            state = int(self._user32.GetAsyncKeyState(int(vk)))
+        except Exception:  # noqa: BLE001
+            return True
+        return bool(state & 0x8000)
+
+    def clipboard_sequence(self) -> int:
+        return int(self._user32.GetClipboardSequenceNumber() or 0)
+
+    def _open_clipboard(self) -> bool:
+        for attempt in range(5):
+            if self._user32.OpenClipboard(None):
+                return True
+            if attempt < 4:
+                time.sleep(_CLIPBOARD_POLL_S)
+        return False
+
+    def read_clipboard_text(self) -> str:
+        if not self._open_clipboard():
+            return ""
+        try:
+            if not self._user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                return ""
+            handle = self._user32.GetClipboardData(_CF_UNICODETEXT)
+            if not handle:
+                return ""
+            ptr = self._kernel32.GlobalLock(handle)
+            if not ptr:
+                return ""
+            try:
+                size = int(self._kernel32.GlobalSize(handle) or 0)
+                if size <= 0:
+                    return ""
+                raw = self._ctypes.string_at(ptr, size)
+            finally:
+                self._kernel32.GlobalUnlock(handle)
+            return _decode_clipboard_text(raw)
+        finally:
+            self._user32.CloseClipboard()
+
+    def write_clipboard_text(self, text: str) -> bool:
+        raw = _encode_clipboard_text(text)
+        ct = self._ctypes
+        k = self._kernel32
+        u = self._user32
+        if not self._open_clipboard():
+            return False
+        try:
+            if not u.EmptyClipboard():
+                return False
+            hglobal = k.GlobalAlloc(_GMEM_MOVEABLE, len(raw))
+            if not hglobal:
+                return False
+            ptr = k.GlobalLock(hglobal)
+            if not ptr:
+                k.GlobalFree(hglobal)
+                return False
+            try:
+                ct.memmove(ptr, raw, len(raw))
+            finally:
+                k.GlobalUnlock(hglobal)
+            if not u.SetClipboardData(_CF_UNICODETEXT, hglobal):
+                k.GlobalFree(hglobal)
+                return False
+            return True
+        finally:
+            u.CloseClipboard()
+
+    def send_copy(self) -> None:
+        ct = self._ctypes
+        INPUT = self._INPUT
+        KEYBDINPUT = self._KEYBDINPUT
+        events = (INPUT * 4)()
+        steps = (
+            (0x11, 0),  # VK_CONTROL down
+            (_VK_C, 0),  # C down
+            (_VK_C, _KEYEVENTF_KEYUP),  # C up
+            (0x11, _KEYEVENTF_KEYUP),  # VK_CONTROL up
+        )
+        for index, (vk, flags) in enumerate(steps):
+            events[index].type = 1  # INPUT_KEYBOARD
+            events[index].u.ki = KEYBDINPUT(
+                wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=0
+            )
+        sent = int(self._user32.SendInput(4, events, ct.sizeof(INPUT)) or 0)
+        if sent != 4:
+            raise OSError("SendInput did not inject Ctrl+C")
+
+    def _process_image(self, pid: int) -> str:
+        handle = self._kernel32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            buf = self._ctypes.create_unicode_buffer(32768)
+            size = self._wintypes.DWORD(len(buf))
+            if self._kernel32.QueryFullProcessImageNameW(
+                handle, 0, buf, self._ctypes.byref(size)
+            ):
+                return buf.value
+            return ""
+        finally:
+            self._kernel32.CloseHandle(handle)
+
+    def foreground_is_own(self, active_pid=None) -> bool:
+        """True when the foreground window belongs to Pushnote itself."""
+        try:
+            ct = self._ctypes
+            wt = self._wintypes
+            hwnd = self._user32.GetForegroundWindow()
+            fg_pid = 0
+            if hwnd:
+                pid = wt.DWORD(0)
+                self._user32.GetWindowThreadProcessId(hwnd, ct.byref(pid))
+                fg_pid = int(pid.value)
+            current = int(self._kernel32.GetCurrentProcessId() or 0)
+            if _is_own_window_pid(fg_pid, current, active_pid):
+                return True
+            if fg_pid:
+                exe = self._process_image(fg_pid)
+                name = ntpath.basename(exe.replace("/", "\\")).lower()
+                if "pushnote" in name:
+                    return True
+            return False
+        except Exception:  # noqa: BLE001
+            return True
+
+
+def _win32_selection_backend():
+    """Build the Win32 selection backend, or None when ctypes/WinDLL is absent."""
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        if not hasattr(ctypes, "WinDLL"):
+            return None
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        return _Win32SelectionBackend(ctypes, wintypes, user32, kernel32)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("windows selection backend unavailable: %s", type(exc).__name__)
+        return None
+
+
+def _windows_read_selection(pid: int | None = None) -> str:
+    """Capture the focused app's selected text on Windows via a brief Ctrl+C.
+
+    Windows has no PRIMARY selection, so the focused app is asked to copy its
+    selection into the clipboard, which is then read and restored. Skips when
+    Pushnote's own process/window is focused. Never raises; returns "" when
+    unavailable or when nothing was copied.
+    """
+    if not _is_windows():
+        return ""
+    try:
+        backend = _win32_selection_backend()
+        if backend is None:
+            return ""
+        try:
+            if backend.foreground_is_own(pid):
+                return ""
+        except Exception:  # noqa: BLE001
+            return ""
+        return _capture_selection_via_copy(
+            key_down=backend.key_down,
+            clipboard_text=backend.read_clipboard_text,
+            sequence=backend.clipboard_sequence,
+            send_copy=backend.send_copy,
+            set_clipboard_text=backend.write_clipboard_text,
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.debug("windows selection capture failed: %s", type(exc).__name__)
+        return ""
+
+
+def read_primary_selection(
+    timeout: float = SELECTION_TIMEOUT_S, pid: int | None = None
+) -> str:
+    """Read the selected text; empty string if unavailable."""
+    if _is_windows():
+        try:
+            return _windows_read_selection(pid)
+        except Exception:  # noqa: BLE001
+            return ""
     try:
         import Xlib  # noqa: F401, PLC0415
     except Exception:  # noqa: BLE001
         return _read_primary_xsel(int(timeout * 1000))
     try:
-        return _read_primary_xlib(timeout)
+        text = _read_primary_xlib(timeout)
+    except Exception:  # noqa: BLE001
+        text = ""
+    if text:
+        return text
+    try:
+        return _read_primary_xsel(int(timeout * 1000))
     except Exception:  # noqa: BLE001
         return ""
 
@@ -808,7 +1232,10 @@ def selection_provider(data: dict) -> dict:
     try:
         if _is_pushnote_window(data):
             return {}
-        text = read_primary_selection()
+        kwargs = {}
+        if _is_windows() and data.get("_win_pid"):
+            kwargs["pid"] = data.get("_win_pid")
+        text = read_primary_selection(**kwargs)
         if not isinstance(text, str):
             return {}
         text = text.strip()
