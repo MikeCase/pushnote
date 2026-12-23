@@ -887,6 +887,8 @@ const TRAY_RECORDING_44: &[u8] = include_bytes!(concat!(
 ));
 
 /// The full-colour app icon (256 px PNG), for the app's windows and the desktop entry.
+/// Windows uses the executable's icon resource (embedded by build.rs) instead.
+#[cfg_attr(windows, allow(dead_code))]
 pub const APP_ICON_PNG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/packaging/icons/hicolor/png/256x256/apps/pushnote.png"

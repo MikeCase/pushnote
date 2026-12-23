@@ -23,6 +23,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# Build script only runs on Windows targets; embeds packaging/windows/pushnote.ico in both exes.
+[build-dependencies]
+winresource = { version = "0.1.34", default-features = false }
+
 # Two binaries: the preview card (src/main.rs -> pushnote-overlay) and the tray app
 # (src/bin/pushnote-tray/main.rs -> pushnote-tray).
 [[bin]]

@@ -103,6 +103,13 @@ only platform-specific dependencies are `x11rb` (unix) and `windows-sys` (Window
 target cfg. Text falls back from Fira Sans / IBM Plex Mono to Segoe UI / Consolas (Cascadia
 Mono when installed) via `AppSpec::families`.
 
+On Windows `overlay/build.rs` embeds `packaging/windows/pushnote.ico` into both executables
+with `winresource` (resource ID 1, the same multi-size icon Inno Setup uses), so
+`pushnote-tray.exe` carries the app icon in Explorer, the taskbar and the Start Menu
+shortcuts. The tray calls `rune::set_app_icon_resource(1)` on Windows to use that resource for
+its windows; Linux builds skip the resource step and keep `rune::set_app_icon(APP_ICON_PNG)`.
+`build.rs` warns and skips if the icon file is missing.
+
 The Rune git rev is pinned in `Cargo.toml` and in `Cargo.lock`. A warm dependency cache
 lives in `/tmp/rune-target`; `CARGO_TARGET_DIR=/tmp/rune-target cargo build` reuses it.
 

@@ -368,7 +368,12 @@ fn main() {
     };
     let want_settings = std::env::var_os("PUSHNOTE_TRAY_OPEN").is_some()
         || std::env::args().any(|arg| arg == "--settings");
-    // The pushnote mark in the window's title bar and window switcher.
+    // The pushnote mark in the window's title bar, taskbar and window switcher. On Windows it
+    // is the executable's own icon resource (embedded by build.rs, ID 1), so the taskbar and
+    // shortcuts that point at the exe show the app icon too; elsewhere Rune takes the PNG.
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1);
+    #[cfg(not(windows))]
     if let Err(err) = rune::set_app_icon(model::APP_ICON_PNG.to_vec()) {
         eprintln!("pushnote-tray: couldn't set the window icon: {err}");
     }

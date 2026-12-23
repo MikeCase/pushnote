@@ -141,6 +141,7 @@ The `pushnote-overlay` and `pushnote-tray` binaries are Rust binaries built from
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.9 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `version_check` | 0.9.5 | MIT/Apache-2.0 |
 | `wasm-bindgen` | 0.2.129 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro` | 0.2.129 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro-support` | 0.2.129 | MIT OR Apache-2.0 |
@@ -148,6 +149,7 @@ The `pushnote-overlay` and `pushnote-tray` binaries are Rust binaries built from
 | `web-sys` | 0.3.106 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
+| `winresource` | 0.1.34 | MIT |
 | `x11rb` | 0.13.2 | MIT OR Apache-2.0 |
 | `x11rb-protocol` | 0.13.2 | MIT OR Apache-2.0 |
 | `zmij` | 1.0.23 | MIT |
@@ -11448,6 +11450,7 @@ The desktop pieces (`pushnote-overlay` and `pushnote-tray`) are built from `over
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `syn` | 3.0.9 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `version_check` | 0.9.5 | MIT/Apache-2.0 |
 | `wasm-bindgen` | 0.2.129 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro` | 0.2.129 | MIT OR Apache-2.0 |
 | `wasm-bindgen-macro-support` | 0.2.129 | MIT OR Apache-2.0 |
@@ -11455,6 +11458,7 @@ The desktop pieces (`pushnote-overlay` and `pushnote-tray`) are built from `over
 | `web-sys` | 0.3.106 | MIT OR Apache-2.0 |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 |
+| `winresource` | 0.1.34 | MIT |
 | `x11rb` | 0.13.2 | MIT OR Apache-2.0 |
 | `x11rb-protocol` | 0.13.2 | MIT OR Apache-2.0 |
 | `zmij` | 1.0.23 | MIT |
