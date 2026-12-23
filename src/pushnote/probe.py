@@ -13,6 +13,7 @@ from .audio import (
     normalize_device_name,
     query_default_input_name,
     query_hostapis,
+    refresh_devices,
     resolve_input_device,
 )
 from .procutil import no_window_kwargs
@@ -85,6 +86,9 @@ def _with_configured_windows(
 def _list_windows_sources(configured: str) -> list[dict[str, str]]:
     try:
         sd = _sounddevice_module()
+        # Re-enumerate so hot-plugged mics show up (no-op during a recording);
+        # PortAudio otherwise keeps the device list from process startup.
+        refresh_devices(sd)
         devices = list(sd.query_devices())
         hostapis = query_hostapis(sd)
         return parse_sounddevice_devices(devices, configured, hostapis)
@@ -97,6 +101,7 @@ def default_input_name() -> str:
     """Resolved name of the default input device (WASAPI on Windows)."""
     try:
         sd = _sounddevice_module()
+        refresh_devices(sd)
         devices = list(sd.query_devices())
         hostapis = query_hostapis(sd)
         default_name = query_default_input_name(sd)

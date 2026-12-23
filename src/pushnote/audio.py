@@ -27,6 +27,11 @@ MIN_MANUAL_STOP_S = 0.3
 
 log = logging.getLogger("pushnote.audio")
 
+# Track open PortAudio streams so a device-list refresh (which terminates and
+# re-initializes PortAudio) never kills a live recording. Guarded by _stream_lock.
+_stream_lock = threading.Lock()
+_active_streams = 0
+
 
 @dataclass
 class Recording:
@@ -226,6 +231,49 @@ class PwRecordRecorder:
         return _finish_recording(
             self.runtime_dir, b"".join(chunks), started=started, log=self.log
         )
+
+
+def refresh_devices(sd) -> bool:
+    """Re-enumerate PortAudio devices so hot-plugged mics become visible.
+
+    sounddevice/PortAudio caches the device list at ``Pa_Initialize``; a
+    long-running process (daemon or tray) never sees devices enumerated later.
+    ``_terminate()`` + ``_initialize()`` is sounddevice's way to rebuild it.
+    Skipped while any stream is active (so a concurrent probe cannot kill a
+    live recording). No-op when the hooks are absent; never raises.
+    """
+    terminate = getattr(sd, "_terminate", None)
+    initialize = getattr(sd, "_initialize", None)
+    if not (callable(terminate) and callable(initialize)):
+        return False
+    with _stream_lock:
+        if _active_streams > 0:
+            log.debug(
+                "skipping PortAudio refresh: %d audio stream(s) active",
+                _active_streams,
+            )
+            return False
+        try:
+            terminate()
+            initialize()
+        except Exception as exc:  # noqa: BLE001
+            log.debug("PortAudio refresh failed: %s", exc)
+            return False
+    log.debug("PortAudio devices refreshed")
+    return True
+
+
+def _acquire_active_stream() -> None:
+    global _active_streams
+    with _stream_lock:
+        _active_streams += 1
+
+
+def _release_active_stream() -> None:
+    global _active_streams
+    with _stream_lock:
+        if _active_streams > 0:
+            _active_streams -= 1
 
 
 def _device_field(dev, key: str, default=None):
@@ -623,6 +671,10 @@ class SoundDeviceRecorder:
             self.log.warning("sounddevice is unavailable: %s", exc)
             return None
 
+        # Re-enumerate PortAudio so a mic hot-plugged after the process started
+        # (e.g. a wireless headset turned on later) is visible and can be
+        # resolved as the default input. Skipped if a stream is active.
+        refresh_devices(sd)
         try:
             devices = list(sd.query_devices())
         except Exception as exc:  # noqa: BLE001
@@ -661,6 +713,7 @@ class SoundDeviceRecorder:
         blocks = 0
         max_rms = 0.0
         stream = None
+        _acquire_active_stream()
         try:
             try:
                 stream = sd.InputStream(
@@ -721,15 +774,18 @@ class SoundDeviceRecorder:
                     self.log.info("capture auto-stopped after %.2fs silence", hold_s)
                     break
         finally:
-            if stream is not None:
-                try:
-                    stream.stop()
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    stream.close()
-                except Exception:  # noqa: BLE001
-                    pass
+            try:
+                if stream is not None:
+                    try:
+                        stream.stop()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        stream.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                _release_active_stream()
 
         if cancel_event is not None and cancel_event.is_set():
             return None

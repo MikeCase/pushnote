@@ -209,7 +209,9 @@ def test_add_notecraft_and_anchor_to_default_config_validate():
     assert cfg.sinks["notecraft"]["page_format"] == "cmgfm"
     assert cfg.sinks["anchor"]["enabled"] is True
     assert cfg.sinks["anchor"]["base_url"] == "http://localhost:3240"
-    assert cfg.sinks["anchor"]["token_file"] == "~/.config/pushnote/anchor.token"
+    from pushnote.sinks.anchor import default_token_file
+
+    assert cfg.sinks["anchor"]["token_file"] == default_token_file()
     assert cfg.sinks["anchor"]["tag"] == "voice"
     assert cfg.sinks["anchor"]["timeout_s"] == 10.0
 

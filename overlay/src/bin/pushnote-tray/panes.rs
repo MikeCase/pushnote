@@ -818,6 +818,11 @@ fn threshold_row(s: &State) -> El {
 fn keep_dir_row(s: &State) -> El {
     let enabled = s.draft.keep_audio;
     let error = s.error_for(Field::KeepDir);
+    let default_keep_dir = if cfg!(windows) {
+        "%LOCALAPPDATA%/pushnote/audio"
+    } else {
+        DEFAULT_KEEP_DIR
+    };
     let field = text_field(
         "field-keep-dir",
         "Recordings folder",
@@ -825,7 +830,7 @@ fn keep_dir_row(s: &State) -> El {
         edit_access(|s: &mut State| &mut s.draft.keep_dir),
         FieldOpts::new(260.0)
             .mono()
-            .placeholder(DEFAULT_KEEP_DIR)
+            .placeholder(default_keep_dir)
             .disabled(!enabled)
             .error(error.is_some()),
     );
@@ -882,7 +887,11 @@ fn audio(s: &State) -> El {
         vec![row_block(
             "row-audio-source",
             "Input device",
-            Some("The PipeWire or ALSA source pushnote records from. Pick a device, or paste its id."),
+            Some(if cfg!(windows) {
+                "The Windows WASAPI input pushnote records from. Pick a device, or paste its id."
+            } else {
+                "The PipeWire or ALSA source pushnote records from. Pick a device, or paste its id."
+            }),
             col().gap(9.0).child(picker).child(source_field),
         )],
     );

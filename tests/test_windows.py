@@ -35,6 +35,7 @@ from pushnote.audio import (
     SoundDeviceRecorder,
     clean_device_name,
     normalize_device_name,
+    refresh_devices,
     resample_to_rate,
     resolve_input_device,
 )
@@ -660,6 +661,74 @@ class FakeSD:
         return stream
 
 
+# The stale-port list a long-running Windows process sees when PortAudio
+# enumerated devices before a wireless headset was switched on: the Steam
+# WASAPI mic (index 5) is present, the Arctis WASAPI input (index 6) is not.
+STALE_WINDOWS_DEVICES = [
+    *WINDOWS_DEVICES[:6],
+    {
+        "name": "Speakers (unused)",
+        "hostapi": 0,
+        "max_input_channels": 0,
+        "max_output_channels": 2,
+        "default_samplerate": 48000.0,
+    },
+    WINDOWS_DEVICES[7],
+]
+STALE_WINDOWS_HOSTAPIS = [
+    {**h, "default_input_device": 5} if h["name"] == "Windows WASAPI" else dict(h)
+    for h in WINDOWS_HOSTAPIS
+]
+STALE_WINDOWS_DEFAULT_INPUT = {
+    "name": "Microphone (Steam Streaming Microphone)",
+    "index": 2,
+}
+
+
+class RefreshableSD(FakeSD):
+    """FakeSD with a stale device list that only updates on _initialize()."""
+
+    def __init__(
+        self,
+        *,
+        fresh_devices=None,
+        fresh_hostapis=None,
+        fresh_default=None,
+        fail=None,
+        **kwargs,
+    ):
+        kwargs.setdefault("devices", STALE_WINDOWS_DEVICES)
+        kwargs.setdefault("hostapis", STALE_WINDOWS_HOSTAPIS)
+        kwargs.setdefault("default_input", STALE_WINDOWS_DEFAULT_INPUT)
+        super().__init__(**kwargs)
+        self._fresh = (
+            WINDOWS_DEVICES if fresh_devices is None else fresh_devices,
+            WINDOWS_HOSTAPIS if fresh_hostapis is None else fresh_hostapis,
+            WINDOWS_DEFAULT_INPUT if fresh_default is None else fresh_default,
+        )
+        self.fail = fail
+        self.terminate_calls = 0
+        self.initialize_calls = 0
+        self.events: list[str] = []
+
+    def _terminate(self):
+        self.events.append("terminate")
+        self.terminate_calls += 1
+        if self.fail == "terminate":
+            raise RuntimeError("PortAudio terminate failed")
+
+    def _initialize(self):
+        self.events.append("initialize")
+        self.initialize_calls += 1
+        if self.fail == "initialize":
+            raise RuntimeError("PortAudio initialize failed")
+        self.devices, self.hostapis, self.default_input = self._fresh
+
+    def query_devices(self, kind=None):
+        self.events.append("query-input" if kind == "input" else "query-devices")
+        return super().query_devices(kind)
+
+
 def _loud(n=3, *, frames=4800, channels=2, value=2000):
     return [np.full((frames, channels), value, dtype=np.int16) for _ in range(n)]
 
@@ -1072,6 +1141,82 @@ def test_sounddevice_accepts_plain_1d_ndarray(tmp_path):
     assert result.peak == 2000
 
 
+def test_refresh_devices_noop_without_hooks():
+    assert refresh_devices(FakeSD()) is False
+    assert refresh_devices(object()) is False
+
+
+def test_sounddevice_record_refreshes_devices_before_query(tmp_path, caplog):
+    sd = RefreshableSD(chunks=_loud(2))
+    rec = SoundDeviceRecorder(_cfg(), tmp_path / "run", sd=sd)
+    with caplog.at_level(logging.INFO):
+        result = rec.record(threading.Event(), threading.Event())
+
+    assert result is not None
+    assert sd.terminate_calls == 1
+    assert sd.initialize_calls == 1
+    # Refresh happens before any device query.
+    assert sd.events[:3] == ["terminate", "initialize", "query-devices"]
+    # Stale list only had the Steam WASAPI mic; after the refresh the default
+    # resolves to the Arctis WASAPI endpoint (index 6), not Steam (index 5).
+    assert sd.opened == [
+        {
+            "samplerate": 48000,
+            "channels": 2,
+            "dtype": "int16",
+            "blocksize": 4800,
+            "device": 6,
+        }
+    ]
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("audio input device=6" in m for m in messages)
+
+
+def test_sounddevice_record_refresh_error_is_swallowed(tmp_path):
+    sd = RefreshableSD(chunks=_loud(2), fail="initialize")
+    rec = SoundDeviceRecorder(_cfg(), tmp_path / "run", sd=sd)
+    result = rec.record(threading.Event(), threading.Event())
+    # Refresh failure is debug-logged, never raised; stale list still usable.
+    assert result is not None
+    assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+    assert sd.opened[0]["device"] == 5
+
+
+def test_refresh_devices_skipped_while_stream_active(win, tmp_path, monkeypatch):
+    gate = threading.Event()
+    streaming = threading.Event()
+
+    def hook():
+        if not streaming.is_set():
+            streaming.set()
+            gate.wait(timeout=5.0)
+
+    sd = RefreshableSD(chunks=_loud(4), sleep=0.0, read_hook=hook)
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    stop = threading.Event()
+    thread = threading.Thread(target=lambda: rec.record(stop))
+    thread.start()
+    try:
+        assert streaming.wait(timeout=5.0)
+        # One refresh at the start of the recording, before the stream opened.
+        assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+        # A probe during the live stream must not terminate PortAudio.
+        assert probe.list_audio_sources("") == [
+            {"id": "5", "label": "Microphone (Steam Streaming Microphone)"},
+            {"id": "6", "label": "Microphone (2- Arctis Nova 3X Wireless)"},
+        ]
+        assert refresh_devices(sd) is False
+        assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+    finally:
+        gate.set()
+        stop.set()
+        thread.join(timeout=5.0)
+    assert not thread.is_alive()
+
+
 # ---------------------------------------------------------------------------
 # probe: sounddevice device discovery
 # ---------------------------------------------------------------------------
@@ -1174,6 +1319,25 @@ def test_list_audio_sources_windows_uses_sounddevice(win, monkeypatch):
     ]
 
 
+def test_list_audio_sources_windows_refreshes_stale_devices(win, monkeypatch):
+    sd = RefreshableSD()
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
+    assert probe.list_audio_sources("") == [
+        {"id": "5", "label": "Microphone (Steam Streaming Microphone)"},
+        {"id": "6", "label": "Microphone (2- Arctis Nova 3X Wireless)"},
+    ]
+    assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+
+
+def test_list_audio_sources_windows_refresh_error_is_swallowed(win, monkeypatch):
+    sd = RefreshableSD(fail="initialize")
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
+    assert probe.list_audio_sources("") == [
+        {"id": "5", "label": "Microphone (Steam Streaming Microphone)"}
+    ]
+    assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+
+
 def test_default_input_name_windows_resolves_wasapi_device(win, monkeypatch):
     sd = FakeSD()
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
@@ -1188,6 +1352,18 @@ def test_default_input_name_windows_resolves_wasapi_device(win, monkeypatch):
     sd3 = FakeSD(devices=[])
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd3)
     assert probe.default_input_name() == ""
+
+
+def test_default_input_name_windows_refreshes_stale_devices(win, monkeypatch):
+    sd = RefreshableSD()
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
+    assert probe.default_input_name() == "Microphone (2- Arctis Nova 3X Wireless)"
+    assert (sd.terminate_calls, sd.initialize_calls) == (1, 1)
+
+    sd2 = RefreshableSD(fail="initialize")
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd2)
+    assert probe.default_input_name() == "Microphone (Steam Streaming Microphone)"
+    assert (sd2.terminate_calls, sd2.initialize_calls) == (1, 1)
 
 
 # ---------------------------------------------------------------------------
