@@ -2,6 +2,8 @@ import copy
 import threading
 import time
 
+from pushnote import __version__
+
 import pytest
 
 from pushnote import ipc
@@ -69,7 +71,7 @@ def wait_until(predicate, timeout=2.0):
 def update_result(tag="v0.2.3", has_update=True, **extra):
     result = {
         "ok": True,
-        "current": "0.2.2",
+        "current": __version__,
         "latest": tag,
         "has_update": has_update,
         "release_url": f"https://github.com/MikeCase/pushnote/releases/tag/{tag}",
@@ -110,11 +112,11 @@ def test_update_check_ipc_updates_status_and_returns_top_level_fields(tmp_path):
     sock = tmp_path / "run" / "pushnote.sock"
     try:
         resp = ipc.request("update.check", socket_file=sock, timeout=3.0, force=True)
-        assert calls == ["0.2.2"]
+        assert calls == [__version__]
         assert resp["ok"] is True
         assert resp["has_update"] is True
         assert resp["latest"] == "v0.2.3"
-        assert resp["current"] == "0.2.2"
+        assert resp["current"] == __version__
         assert resp["release_url"].endswith("/v0.2.3")
         assert resp["assets"] == []
         assert "checked_at" in resp
@@ -374,7 +376,7 @@ def test_auto_update_check_skips_when_auto_check_false_and_starts_when_enabled(
         resp = daemon._handle_request({"cmd": "config.set", "config": payload})
         assert resp["ok"] is True, resp
         assert called.wait(2.0)
-        assert calls == ["0.2.2"]
+        assert calls == [__version__]
         assert daemon.cfg.updates.auto_check is True
         persisted = load_config(tmp_path / "config.toml")
         assert persisted.updates.auto_check is True
