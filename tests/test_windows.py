@@ -26,6 +26,9 @@ from pushnote.audio import (
     AudioRecorder,
     PwRecordRecorder,
     SoundDeviceRecorder,
+    clean_device_name,
+    normalize_device_name,
+    resample_to_rate,
     resolve_input_device,
 )
 from pushnote.config import AudioConfig, Config, PreviewConfig, config_to_dict
@@ -285,41 +288,229 @@ DEVICES = [
     {"name": "Stereo Mix", "max_input_channels": 2, "max_output_channels": 0},
 ]
 
+HOSTAPIS = [
+    {"name": "MME"},
+    {"name": "Windows DirectSound"},
+    {"name": "Windows WASAPI"},
+    {"name": "Windows WDM-KS"},
+]
+
+# Mirrors the Windows 11 test box: MME truncates names at 31 chars and the
+# default endpoint is MME (index 1); WASAPI exposes the same physical mic
+# untruncated at 48 kHz stereo (index 6).
+WINDOWS_HOSTAPIS = [
+    {"name": "MME", "default_input_device": 1},
+    {"name": "Windows DirectSound", "default_input_device": 4},
+    {"name": "Windows WASAPI", "default_input_device": 6},
+    {"name": "Windows WDM-KS", "default_input_device": 7},
+]
+WINDOWS_DEVICES = [
+    {
+        "name": "Microsoft Sound Mapper - Input",
+        "hostapi": 0,
+        "max_input_channels": 2,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Microphone (2- Arctis Nova 3X W",
+        "hostapi": 0,
+        "max_input_channels": 1,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Speakers (Realtek)",
+        "hostapi": 0,
+        "max_input_channels": 0,
+        "max_output_channels": 2,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Primary Sound Capture Driver",
+        "hostapi": 1,
+        "max_input_channels": 2,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Microphone (2- Arctis Nova 3X Wireless)",
+        "hostapi": 1,
+        "max_input_channels": 1,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Microphone (Steam Streaming Microphone)",
+        "hostapi": 2,
+        "max_input_channels": 1,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+    {
+        "name": "Microphone (2- Arctis Nova 3X Wireless)",
+        "hostapi": 2,
+        "max_input_channels": 2,
+        "max_output_channels": 0,
+        "default_samplerate": 48000.0,
+    },
+    {
+        "name": "Microphone (Realtek HD Audio Mic input)",
+        "hostapi": 3,
+        "max_input_channels": 2,
+        "max_output_channels": 0,
+        "default_samplerate": 44100.0,
+    },
+]
+# query_devices(kind="input") on Windows returns the MME endpoint (truncated).
+WINDOWS_DEFAULT_INPUT = {"name": "Microphone (2- Arctis Nova 3X W", "index": 1}
+
+
+def test_clean_and_normalize_device_names():
+    assert clean_device_name("Microphone (USB), Windows WASAPI") == "Microphone (USB)"
+    assert clean_device_name("Microphone (USB) (Windows WASAPI)") == "Microphone (USB)"
+    assert clean_device_name("Microphone (USB) - WASAPI") == "Microphone (USB)"
+    assert clean_device_name("Microphone (USB)") == "Microphone (USB)"
+    assert clean_device_name("") == ""
+    assert (
+        normalize_device_name("2- Microphone (USB), Windows WASAPI")
+        == "microphone (usb)"
+    )
+    assert normalize_device_name("  Microphone   (USB) ") == "microphone (usb)"
+
+
+def test_resolve_input_device_default_prefers_wasapi_match():
+    device, error = resolve_input_device(
+        WINDOWS_DEVICES,
+        "",
+        hostapis=WINDOWS_HOSTAPIS,
+        default_name=WINDOWS_DEFAULT_INPUT["name"],
+    )
+    assert error is None
+    assert device is not None
+    assert device.index == 6
+    assert device.is_wasapi
+    assert device.hostapi == "Windows WASAPI"
+    assert device.label == "Microphone (2- Arctis Nova 3X Wireless)"
+    assert device.default_samplerate == 48000.0
+    assert device.max_input_channels == 2
+
+
+def test_resolve_input_device_default_without_name_uses_wasapi_hostapi_default():
+    device, error = resolve_input_device(WINDOWS_DEVICES, "", hostapis=WINDOWS_HOSTAPIS)
+    assert error is None and device.index == 6
+    # No hostapi default hint -> first WASAPI input.
+    hostapis = [{"name": "Windows WASAPI"}, {"name": "MME"}]
+    device, error = resolve_input_device(
+        [
+            {
+                "name": "MME Mic",
+                "hostapi": 1,
+                "max_input_channels": 1,
+                "default_samplerate": 44100,
+            },
+            {
+                "name": "WASAPI One",
+                "hostapi": 0,
+                "max_input_channels": 1,
+                "default_samplerate": 48000,
+            },
+            {
+                "name": "WASAPI Two",
+                "hostapi": 0,
+                "max_input_channels": 2,
+                "default_samplerate": 48000,
+            },
+        ],
+        "",
+        hostapis=hostapis,
+    )
+    assert error is None and device.index == 1 and device.label == "WASAPI One"
+
 
 @pytest.mark.parametrize(
-    ("source", "expected"),
+    ("source", "index", "is_wasapi"),
     [
-        ("", (None, None)),
-        ("1", (1, None)),
-        ("2", (2, None)),
-        ("usb", (1, None)),
-        ("MICROPHONE", (1, None)),
-        ("stereo", (2, None)),
-        ("Stereo Mix", (2, None)),
+        ("Arctis", 6, True),
+        ("arctis nova", 6, True),
+        ("Microphone (2- Arctis Nova 3X Wireless)", 6, True),
+        ("2- Microphone (2- Arctis Nova 3X Wireless)", 6, True),
+        ("Steam", 5, True),
+        ("Realtek", 7, False),
+        ("6", 6, True),
+        ("1", 1, False),
+        ("4", 4, False),
     ],
 )
-def test_resolve_input_device_success(source, expected):
-    assert resolve_input_device(DEVICES, source) == expected
+def test_resolve_input_device_source_selection(source, index, is_wasapi):
+    device, error = resolve_input_device(
+        WINDOWS_DEVICES, source, hostapis=WINDOWS_HOSTAPIS
+    )
+    assert error is None
+    assert device is not None
+    assert device.index == index
+    assert device.is_wasapi is is_wasapi
 
 
 def test_resolve_input_device_errors():
+    device, error = resolve_input_device(
+        WINDOWS_DEVICES, "2", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert device is None and "not an input device" in error
+    device, error = resolve_input_device(
+        WINDOWS_DEVICES, "99", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert device is None and "out of range" in error
+    device, error = resolve_input_device(
+        WINDOWS_DEVICES, "no-such-mic", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert device is None and "not found" in error
+    assert "Arctis Nova 3X" in error and "[WASAPI]" in error
+    assert resolve_input_device([], "") == (None, "no input device found")
+    output_only = [WINDOWS_DEVICES[2]]
+    assert resolve_input_device(output_only, "") == (None, "no input device found")
+    assert resolve_input_device(output_only, "0")[1] == "no input device found"
+
+
+def test_resolve_input_device_simple_no_hostapi():
+    device, error = resolve_input_device(DEVICES, "usb")
+    assert error is None and device.index == 1 and device.label == "Microphone (USB)"
+    device, error = resolve_input_device(DEVICES, "Stereo Mix")
+    assert error is None and device.index == 2
+    device, error = resolve_input_device(DEVICES, "")
+    assert error is None and device.index == 1
     device, error = resolve_input_device(DEVICES, "0")
     assert device is None and "not an input device" in error
     device, error = resolve_input_device(DEVICES, "9")
     assert device is None and "out of range" in error
-    device, error = resolve_input_device(DEVICES, "nope")
-    assert device is None and "not found" in error and "Microphone (USB)" in error
-    assert resolve_input_device([], "") == (None, "no input device found")
-    output_only = [DEVICES[0]]
-    assert resolve_input_device(output_only, "") == (None, "no input device found")
-    assert resolve_input_device(output_only, "1")[1] == "no input device found"
+
+
+def test_resample_to_rate():
+    # 48k -> 16k: 4800 samples (0.1s) become exactly 1600.
+    arr = np.full(4800, 1000, dtype=np.int16)
+    out = resample_to_rate(arr, 48000, 16000)
+    assert out.dtype == np.int16
+    assert out.size == 1600
+    assert int(out.max()) == 1000
+    # 44.1k -> 16k: 4410 samples (0.1s) -> 1600 samples.
+    out44 = resample_to_rate(np.full(4410, -500, dtype=np.int16), 44100, 16000)
+    assert out44.size == 1600
+    assert int(out44.min()) == -500
+    # Already 16k: unchanged.
+    same = np.array([1, -2, 3], dtype=np.int16)
+    assert np.array_equal(resample_to_rate(same, 16000, 16000), same)
+    assert resample_to_rate(np.array([], dtype=np.int16), 48000).size == 0
 
 
 class FakeStream:
-    def __init__(self, chunks, *, sleep=0.01, read_error=None):
+    def __init__(
+        self, chunks, *, sleep=0.01, read_error=None, channels=1, read_hook=None
+    ):
         self.chunks = list(chunks)
         self.sleep = sleep
         self.read_error = read_error
+        self.channels = channels
+        self.read_hook = read_hook
         self.started = False
         self.stopped = False
         self.closed = False
@@ -343,7 +534,9 @@ class FakeStream:
         if self.chunks:
             data = self.chunks.pop(0)
         else:
-            data = np.zeros((frames, 1), dtype=np.int16)
+            data = np.zeros((frames, self.channels), dtype=np.int16)
+        if self.read_hook is not None:
+            self.read_hook()
         return data, False
 
 
@@ -355,21 +548,27 @@ class FakeSD:
         devices=None,
         chunks=None,
         *,
+        hostapis=None,
         open_error=None,
         query_error=None,
         read_error=None,
         sleep=0.01,
         default_input=None,
         default_error=None,
+        read_hook=None,
     ):
-        self.devices = DEVICES if devices is None else devices
+        self.devices = WINDOWS_DEVICES if devices is None else devices
+        self.hostapis = WINDOWS_HOSTAPIS if hostapis is None else hostapis
         self.chunks = chunks or []
         self.open_error = open_error
         self.query_error = query_error
         self.read_error = read_error
         self.sleep = sleep
-        self.default_input = default_input or {"name": "Default Mic"}
+        self.default_input = (
+            WINDOWS_DEFAULT_INPUT if default_input is None else default_input
+        )
         self.default_error = default_error
+        self.read_hook = read_hook
         self.opened: list[dict] = []
         self.streams: list[FakeStream] = []
 
@@ -382,17 +581,26 @@ class FakeSD:
             raise self.query_error
         return self.devices
 
+    def query_hostapis(self):
+        return self.hostapis
+
     def InputStream(self, **kwargs):
         if self.open_error is not None:
             raise self.open_error
         self.opened.append(kwargs)
-        stream = FakeStream(self.chunks, sleep=self.sleep, read_error=self.read_error)
+        stream = FakeStream(
+            self.chunks,
+            sleep=self.sleep,
+            read_error=self.read_error,
+            channels=kwargs.get("channels", 1),
+            read_hook=self.read_hook,
+        )
         self.streams.append(stream)
         return stream
 
 
-def _loud(n=3):
-    return [np.full((1600, 1), 2000, dtype=np.int16) for _ in range(n)]
+def _loud(n=3, *, frames=4800, channels=2, value=2000):
+    return [np.full((frames, channels), value, dtype=np.int16) for _ in range(n)]
 
 
 def _cfg(**overrides):
@@ -406,6 +614,18 @@ def _cfg(**overrides):
     )
     values.update(overrides)
     return AudioConfig(**values)
+
+
+def _stop_after(reads):
+    stop = threading.Event()
+    count = {"n": 0}
+
+    def hook():
+        count["n"] += 1
+        if count["n"] >= reads:
+            stop.set()
+
+    return stop, hook
 
 
 def test_audio_recorder_selects_platform_backend(win, tmp_path, monkeypatch):
@@ -431,10 +651,11 @@ def test_audio_recorder_accepts_injected_backend(tmp_path):
     assert rec.record(threading.Event()) is marker
 
 
-def test_sounddevice_record_speech_writes_wav(tmp_path):
+def test_sounddevice_record_speech_writes_wav(tmp_path, caplog):
     sd = FakeSD(chunks=_loud(3))
     rec = SoundDeviceRecorder(_cfg(), tmp_path / "run", sd=sd)
-    result = rec.record(threading.Event(), threading.Event())
+    with caplog.at_level(logging.INFO):
+        result = rec.record(threading.Event(), threading.Event())
 
     assert result is not None
     assert result.path.is_file()
@@ -445,26 +666,141 @@ def test_sounddevice_record_speech_writes_wav(tmp_path):
         assert wav.getsampwidth() == 2
         assert wav.getframerate() == 16000
         assert wav.getnframes() == round(result.duration_s * 16000)
+    # Default input resolves to the WASAPI Arctis endpoint (index 6):
+    # native 48 kHz stereo, not 16 kHz mono on MME index 1.
     assert sd.opened == [
         {
-            "samplerate": 16000,
-            "channels": 1,
+            "samplerate": 48000,
+            "channels": 2,
             "dtype": "int16",
-            "blocksize": 1600,
-            "device": None,
+            "blocksize": 4800,
+            "device": 6,
         }
     ]
     stream = sd.streams[0]
     assert stream.started and stream.stopped and stream.closed
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("audio input device=6" in m and "Windows WASAPI" in m for m in messages)
+    assert any("rate=48000 channels=2" in m for m in messages)
+    assert any("auto-stopped" in m for m in messages)
+    assert any("capture device=" in m and "native_rate=48000" in m for m in messages)
 
 
-@pytest.mark.parametrize(("source", "device_index"), [("2", 2), ("usb", 1)])
-def test_sounddevice_record_uses_configured_source(tmp_path, source, device_index):
+def test_sounddevice_stereo_downmix_uses_channel_mean(tmp_path):
+    stereo = np.empty((4800, 2), dtype=np.int16)
+    stereo[:, 0] = 1000
+    stereo[:, 1] = 3000
+    stop, hook = _stop_after(2)
+    sd = FakeSD(chunks=[stereo.copy(), stereo.copy()], read_hook=hook)
+    rec = SoundDeviceRecorder(_cfg(), tmp_path / "run", sd=sd)
+    result = rec.record(stop)
+    assert result is not None
+    assert result.peak == 2000
+
+
+def test_sounddevice_48k_stereo_resamples_to_16k_mono(tmp_path):
+    sr = 48000
+    frames = 4800
+    t = np.arange(frames) / sr
+    tone = (np.sin(2 * np.pi * 1000 * t) * 5000).astype(np.int16)
+    stereo = np.stack([tone, tone], axis=1)
+    stop, hook = _stop_after(4)
+    sd = FakeSD(chunks=[stereo.copy() for _ in range(4)], read_hook=hook)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    result = rec.record(stop)
+    assert result is not None
+    assert result.path.is_file()
+    assert result.duration_s == pytest.approx(0.4, abs=0.02)
+    with wave.open(str(result.path), "rb") as wav:
+        assert wav.getnchannels() == 1
+        assert wav.getframerate() == 16000
+        assert wav.getnframes() == 6400
+        raw = wav.readframes(wav.getnframes())
+    samples = np.frombuffer(raw, dtype="<i2")
+    assert samples.size == 6400
+    assert 4500 <= int(np.abs(samples).max()) <= 5200
+    spectrum = np.abs(np.fft.rfft(samples.astype(np.float32)))
+    freqs = np.fft.rfftfreq(samples.size, 1 / 16000)
+    peak_freq = float(freqs[int(np.argmax(spectrum))])
+    assert abs(peak_freq - 1000.0) <= 15.0
+
+
+def test_sounddevice_44k_mono_native_rate_resample(tmp_path):
+    sr = 44100
+    frames = 4410
+    t = np.arange(frames) / sr
+    tone = (np.sin(2 * np.pi * 440 * t) * 4000).astype(np.int16).reshape(-1, 1)
+    devices = [
+        {
+            "name": "USB Mic",
+            "hostapi": 0,
+            "max_input_channels": 1,
+            "max_output_channels": 0,
+            "default_samplerate": 44100.0,
+        }
+    ]
+    hostapis = [{"name": "MME"}]
+    default_input = {"name": "USB Mic"}
+    stop, hook = _stop_after(3)
+    sd = FakeSD(
+        devices=devices,
+        hostapis=hostapis,
+        default_input=default_input,
+        chunks=[tone.copy() for _ in range(3)],
+        read_hook=hook,
+    )
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    result = rec.record(stop)
+    assert result is not None
+    # Only a non-WASAPI device exists: still use it, at its native rate.
+    assert sd.opened == [
+        {
+            "samplerate": 44100,
+            "channels": 1,
+            "dtype": "int16",
+            "blocksize": 4410,
+            "device": 0,
+        }
+    ]
+    assert result.duration_s == pytest.approx(0.3, abs=0.02)
+    with wave.open(str(result.path), "rb") as wav:
+        assert wav.getnchannels() == 1
+        assert wav.getframerate() == 16000
+        assert wav.getnframes() == 4800
+        samples = np.frombuffer(wav.readframes(4800), dtype="<i2")
+    assert 3600 <= int(np.abs(samples).max()) <= 4200
+    spectrum = np.abs(np.fft.rfft(samples.astype(np.float32)))
+    freqs = np.fft.rfftfreq(samples.size, 1 / 16000)
+    peak_freq = float(freqs[int(np.argmax(spectrum))])
+    assert abs(peak_freq - 440.0) <= 10.0
+
+
+@pytest.mark.parametrize(
+    ("source", "device", "samplerate", "channels", "blocksize"),
+    [
+        ("6", 6, 48000, 2, 4800),
+        ("Arctis", 6, 48000, 2, 4800),
+        ("Steam", 5, 44100, 1, 4410),
+        ("1", 1, 44100, 1, 4410),
+        ("4", 4, 44100, 1, 4410),
+    ],
+)
+def test_sounddevice_record_uses_configured_source(
+    tmp_path, source, device, samplerate, channels, blocksize
+):
     sd = FakeSD(chunks=_loud(2))
     rec = SoundDeviceRecorder(_cfg(source=source), tmp_path / "run", sd=sd)
     result = rec.record(threading.Event(), threading.Event())
     assert result is not None
-    assert sd.opened[0]["device"] == device_index
+    opened = sd.opened[0]
+    assert opened["device"] == device
+    assert opened["samplerate"] == samplerate
+    assert opened["channels"] == channels
+    assert opened["blocksize"] == blocksize
 
 
 def test_sounddevice_record_unknown_source_logs_and_skips_stream(tmp_path, caplog):
@@ -478,7 +814,7 @@ def test_sounddevice_record_unknown_source_logs_and_skips_stream(tmp_path, caplo
 
 
 def test_sounddevice_record_no_input_devices_logs(tmp_path, caplog):
-    sd = FakeSD(devices=[DEVICES[0]], chunks=_loud(2))
+    sd = FakeSD(devices=[WINDOWS_DEVICES[2]], chunks=_loud(2))
     rec = SoundDeviceRecorder(_cfg(), tmp_path / "run", sd=sd)
     with caplog.at_level(logging.WARNING):
         assert rec.record(threading.Event()) is None
@@ -523,6 +859,16 @@ def test_sounddevice_record_silence_returns_none(tmp_path, caplog):
     assert not (tmp_path / "run").exists()
     stream = sd.streams[0]
     assert stream.stopped and stream.closed
+
+
+def test_sounddevice_record_below_threshold_is_silence(tmp_path):
+    quiet = _loud(30, value=300)
+    sd = FakeSD(chunks=quiet, sleep=0.005)
+    rec = SoundDeviceRecorder(
+        _cfg(max_seconds=0.06, silence_hold_ms=10_000), tmp_path / "run", sd=sd
+    )
+    assert rec.record(threading.Event()) is None
+    assert not (tmp_path / "run").exists()
 
 
 def test_sounddevice_record_cancel_stops_and_returns_none(tmp_path):
@@ -575,11 +921,24 @@ def test_sounddevice_record_read_error_returns_none(tmp_path, caplog):
 
 def test_sounddevice_accepts_bytes_and_plain_ndarray(tmp_path):
     loud_bytes = np.full(1600 * 2, 2000, dtype="<i2").tobytes()
-    sd = FakeSD(chunks=[bytearray(loud_bytes), loud_bytes])
+    stop, hook = _stop_after(2)
+    sd = FakeSD(chunks=[bytearray(loud_bytes), loud_bytes], read_hook=hook)
     rec = SoundDeviceRecorder(
-        _cfg(silence_hold_ms=10_000, max_seconds=0.05), tmp_path / "run", sd=sd
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
     )
-    result = rec.record(threading.Event())
+    result = rec.record(stop)
+    assert result is not None
+    assert result.peak == 2000
+
+
+def test_sounddevice_accepts_plain_1d_ndarray(tmp_path):
+    loud = np.full(4800, 2000, dtype=np.int16)
+    stop, hook = _stop_after(2)
+    sd = FakeSD(chunks=[loud.copy(), loud.copy()], read_hook=hook)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    result = rec.record(stop)
     assert result is not None
     assert result.peak == 2000
 
@@ -605,12 +964,75 @@ def test_parse_sounddevice_devices():
     ]
 
 
+def test_parse_sounddevice_devices_prefers_wasapi_and_cleans_labels():
+    sources = probe.parse_sounddevice_devices(
+        WINDOWS_DEVICES, hostapis=WINDOWS_HOSTAPIS
+    )
+    assert sources == [
+        {"id": "5", "label": "Microphone (Steam Streaming Microphone)"},
+        {"id": "6", "label": "Microphone (2- Arctis Nova 3X Wireless)"},
+    ]
+    # Hostapi suffixes are stripped from labels; duplicates deduped by name.
+    hostapis = [{"name": "Windows WASAPI"}]
+    devices = [
+        {
+            "name": "Microphone (USB), Windows WASAPI",
+            "hostapi": 0,
+            "max_input_channels": 1,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "Microphone (USB), Windows WASAPI",
+            "hostapi": 0,
+            "max_input_channels": 1,
+            "default_samplerate": 48000.0,
+        },
+        {
+            "name": "Microphone (Other) (Windows WASAPI)",
+            "hostapi": 0,
+            "max_input_channels": 2,
+            "default_samplerate": 48000.0,
+        },
+    ]
+    assert probe.parse_sounddevice_devices(devices, hostapis=hostapis) == [
+        {"id": "0", "label": "Microphone (USB)"},
+        {"id": "2", "label": "Microphone (Other)"},
+    ]
+
+
+def test_parse_sounddevice_devices_configured_source_handling():
+    listed = probe.parse_sounddevice_devices(
+        WINDOWS_DEVICES, "6", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert [s["id"] for s in listed].count("6") == 1
+    # Configured clean/native name already listed -> no duplicate entry.
+    by_name = probe.parse_sounddevice_devices(
+        WINDOWS_DEVICES,
+        "Microphone (2- Arctis Nova 3X Wireless)",
+        hostapis=WINDOWS_HOSTAPIS,
+    )
+    assert [s["id"] for s in by_name] == ["5", "6"]
+    # Configured non-WASAPI index 4 is appended (label disambiguated).
+    extra = probe.parse_sounddevice_devices(
+        WINDOWS_DEVICES, "4", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert extra[-2:] == [
+        {"id": "6", "label": "Microphone (2- Arctis Nova 3X Wireless)"},
+        {"id": "4", "label": "Microphone (2- Arctis Nova 3X Wireless) (#4)"},
+    ]
+    # Unknown custom source is kept visible.
+    custom = probe.parse_sounddevice_devices(
+        WINDOWS_DEVICES, "custom-source", hostapis=WINDOWS_HOSTAPIS
+    )
+    assert custom[-1] == {"id": "custom-source", "label": "custom-source"}
+
+
 def test_list_audio_sources_windows_uses_sounddevice(win, monkeypatch):
     sd = FakeSD()
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
     assert probe.list_audio_sources("") == [
-        {"id": "1", "label": "Microphone (USB)"},
-        {"id": "2", "label": "Stereo Mix"},
+        {"id": "5", "label": "Microphone (Steam Streaming Microphone)"},
+        {"id": "6", "label": "Microphone (2- Arctis Nova 3X Wireless)"},
     ]
     assert probe.list_audio_sources("custom")[-1]["id"] == "custom"
     monkeypatch.setattr(
@@ -623,16 +1045,20 @@ def test_list_audio_sources_windows_uses_sounddevice(win, monkeypatch):
     ]
 
 
-def test_default_input_name_windows(win, monkeypatch):
-    sd = FakeSD(default_input={"name": " USB Mic "})
+def test_default_input_name_windows_resolves_wasapi_device(win, monkeypatch):
+    sd = FakeSD()
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd)
-    assert probe.default_input_name() == "USB Mic"
+    assert probe.default_input_name() == "Microphone (2- Arctis Nova 3X Wireless)"
 
+    # Default query failure still falls back to the WASAPI default endpoint.
     sd2 = FakeSD(default_error=RuntimeError("no default"))
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd2)
+    assert probe.default_input_name() == "Microphone (2- Arctis Nova 3X Wireless)"
+
+    # No devices at all -> empty, never raises.
+    sd3 = FakeSD(devices=[])
+    monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd3)
     assert probe.default_input_name() == ""
-
-
 # ---------------------------------------------------------------------------
 # context: Windows window/terminal/browser helpers
 # ---------------------------------------------------------------------------

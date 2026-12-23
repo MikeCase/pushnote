@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -223,36 +224,273 @@ def _device_input_channels(dev) -> int:
         return 0
 
 
-def resolve_input_device(devices, source: str) -> tuple[int | None, str | None]:
-    """Resolve ``audio.source`` (index or name substring) to a device index.
+_LEADING_INDEX_RE = re.compile(r"^\d+\s*-\s*")
+_HOSTAPI_SUFFIX_RE = re.compile(
+    r"\s*(?:[,(]\s*|\s+-\s+|\s+)"
+    r"(?:(?:windows\s+)?(?:wasapi|wdm-?ks|directsound|mme|asio))"
+    r"\s*[)]?\s*$",
+    re.IGNORECASE,
+)
 
-    Returns ``(device_index, error)``. An empty source returns ``(None, None)``
-    meaning the system default input. ``device_index`` is ``None`` for the
-    default device. Errors are human-readable log messages.
+
+def clean_device_name(name: str | None) -> str:
+    """Strip hostapi suffixes (``, Windows WASAPI`` etc.) from a device name."""
+    raw = str(name or "").strip()
+    text = raw
+    while text:
+        stripped = _HOSTAPI_SUFFIX_RE.sub("", text).strip()
+        if stripped == text or not stripped:
+            break
+        text = stripped
+    return text or raw
+
+
+def normalize_device_name(name: str | None) -> str:
+    """Case-folded name for matching (hostapi suffix and leading ``N-`` gone)."""
+    text = clean_device_name(name).casefold()
+    text = _LEADING_INDEX_RE.sub("", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def is_wasapi_hostapi(name: str | None) -> bool:
+    return "wasapi" in str(name or "").casefold()
+
+
+@dataclass(frozen=True)
+class InputDevice:
+    index: int
+    name: str
+    label: str
+    hostapi: str
+    max_input_channels: int
+    default_samplerate: float
+
+    @property
+    def is_wasapi(self) -> bool:
+        return is_wasapi_hostapi(self.hostapi)
+
+
+def query_hostapis(sd) -> list:
+    try:
+        return list(sd.query_hostapis())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def query_default_input_name(sd) -> str:
+    """Name of sounddevice's default input device (MME on Windows, truncated)."""
+    try:
+        info = sd.query_devices(kind="input")
+    except Exception:  # noqa: BLE001
+        return ""
+    if isinstance(info, (list, tuple)):
+        info = info[0] if info else {}
+    return str(_device_field(info, "name", "") or "").strip()
+
+
+def _hostapi_name(hostapis, dev) -> str:
+    if not hostapis:
+        return ""
+    raw = _device_field(dev, "hostapi", None)
+    try:
+        index = int(raw)
+    except (TypeError, ValueError):
+        return ""
+    if 0 <= index < len(hostapis):
+        return str(_device_field(hostapis[index], "name", "") or "").strip()
+    return ""
+
+
+def _device_samplerate(dev) -> float:
+    try:
+        rate = float(_device_field(dev, "default_samplerate", 0) or 0)
+    except (TypeError, ValueError):
+        rate = 0.0
+    return rate if rate > 0 else 48000.0
+
+
+def input_devices(devices, hostapis=None) -> list[InputDevice]:
+    """Build ``InputDevice`` records for every device with input channels."""
+    out: list[InputDevice] = []
+    items = list(devices or [])
+    hostapi_list = list(hostapis or [])
+    for index, dev in enumerate(items):
+        channels = _device_input_channels(dev)
+        if channels <= 0:
+            continue
+        name = _device_name(dev)
+        out.append(
+            InputDevice(
+                index=index,
+                name=name,
+                label=clean_device_name(name) or f"Input {index}",
+                hostapi=_hostapi_name(hostapi_list, dev),
+                max_input_channels=channels,
+                default_samplerate=_device_samplerate(dev),
+            )
+        )
+    return out
+
+
+def _name_match_rank(candidate: str, needle: str) -> int:
+    cand = normalize_device_name(candidate)
+    want = normalize_device_name(needle)
+    if not cand or not want:
+        return 0
+    if cand == want:
+        return 3
+    # Prefix matches matter: Windows MME truncates names at 31 characters.
+    if cand.startswith(want) or want.startswith(cand):
+        return 2
+    if want in cand or cand in want:
+        return 1
+    return 0
+
+
+def best_device_match(devices: list[InputDevice], name: str) -> InputDevice | None:
+    best: InputDevice | None = None
+    best_rank = 0
+    for dev in devices:
+        rank = max(_name_match_rank(dev.name, name), _name_match_rank(dev.label, name))
+        if rank > best_rank:
+            best = dev
+            best_rank = rank
+            if rank == 3:
+                break
+    return best
+
+
+def _wasapi_hostapi_default_index(hostapis) -> int | None:
+    for hostapi in hostapis or []:
+        if not is_wasapi_hostapi(_device_field(hostapi, "name", "")):
+            continue
+        raw = _device_field(hostapi, "default_input_device", None)
+        try:
+            index = int(raw)
+        except (TypeError, ValueError):
+            continue
+        if index >= 0:
+            return index
+    return None
+
+
+def resolve_input_device(
+    devices,
+    source: str,
+    *,
+    hostapis=None,
+    default_name: str = "",
+) -> tuple[InputDevice | None, str | None]:
+    """Resolve ``audio.source`` to an input device.
+
+    ``source`` may be empty (system default), a device index, or a device
+    name/substring. On Windows the WASAPI hostapi is preferred (16 kHz capture
+    through MME/DirectSound is silent on some drivers), with native-rate
+    fallback for non-WASAPI devices. Returns ``(InputDevice, None)`` or
+    ``(None, error_message)``.
     """
     source = (source or "").strip()
     items = list(devices or [])
-    inputs = [i for i, dev in enumerate(items) if _device_input_channels(dev) > 0]
-    if not inputs:
+    hostapi_list = list(hostapis or [])
+    infos = input_devices(items, hostapi_list)
+    if not infos:
         return None, "no input device found"
+    wasapi = [dev for dev in infos if dev.is_wasapi]
+
     if not source:
-        return None, None
+        if wasapi:
+            if default_name:
+                match = best_device_match(wasapi, default_name)
+                if match is not None:
+                    return match, None
+            default_idx = _wasapi_hostapi_default_index(hostapi_list)
+            if default_idx is not None:
+                for dev in wasapi:
+                    if dev.index == default_idx:
+                        return dev, None
+            return wasapi[0], None
+        if default_name:
+            match = best_device_match(infos, default_name)
+            if match is not None:
+                return match, None
+        return infos[0], None
+
     if source.isdigit():
-        idx = int(source)
-        if idx < 0 or idx >= len(items):
+        index = int(source)
+        if index < 0 or index >= len(items):
             return None, f"audio source {source!r} is out of range"
-        if idx not in inputs:
-            return None, f"audio source {source!r} is not an input device"
-        return idx, None
-    needle = source.casefold()
-    for idx in inputs:
-        if _device_name(items[idx]).casefold() == needle:
-            return idx, None
-    for idx in inputs:
-        if needle in _device_name(items[idx]).casefold():
-            return idx, None
-    available = ", ".join(f"{i}: {_device_name(items[i])}" for i in inputs)
+        for dev in infos:
+            if dev.index == index:
+                return dev, None
+        return None, f"audio source {source!r} is not an input device"
+
+    for pool in (wasapi, infos):
+        match = best_device_match(pool, source)
+        if match is not None:
+            return match, None
+    available = ", ".join(
+        f"{dev.index}: {dev.label}" + (" [WASAPI]" if dev.is_wasapi else "")
+        for dev in infos
+    )
     return None, f"audio source {source!r} not found (available inputs: {available})"
+
+
+def resample_to_rate(
+    samples: np.ndarray, source_rate: float, target_rate: int = RATE
+) -> np.ndarray:
+    """Linear-interpolation resample of mono int16 samples to ``target_rate``."""
+    arr = np.asarray(samples, dtype=np.int16).reshape(-1)
+    if arr.size == 0:
+        return arr
+    try:
+        rate = float(source_rate)
+    except (TypeError, ValueError):
+        rate = float(target_rate)
+    if rate <= 0 or abs(rate - target_rate) < 1e-6:
+        return arr.astype(np.int16, copy=False)
+    n_out = max(1, int(round(arr.size * target_rate / rate)))
+    if arr.size == 1:
+        return np.full(n_out, arr[0], dtype=np.int16)
+    x_old = np.arange(arr.size, dtype=np.float64)
+    x_new = np.arange(n_out, dtype=np.float64) * (rate / target_rate)
+    x_new = np.minimum(x_new, arr.size - 1)
+    resampled = np.interp(x_new, x_old, arr.astype(np.float32))
+    return np.clip(np.round(resampled), -32768, 32767).astype(np.int16)
+
+
+def _block_to_mono_int16(data, channels: int = 1) -> np.ndarray:
+    """Convert one sounddevice block to mono int16 (mean across channels)."""
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        raw = bytes(data)
+        if len(raw) % 2:
+            raw = raw[:-1]
+        arr = np.frombuffer(raw, dtype="<i2").astype(np.int16)
+        if channels > 1 and arr.size and arr.size % channels == 0:
+            mono = arr.reshape(-1, channels).astype(np.float32).mean(axis=1)
+            return np.clip(np.round(mono), -32768, 32767).astype(np.int16)
+        return arr
+    arr = np.asarray(data)
+    if arr.size == 0:
+        return np.empty(0, dtype=np.int16)
+    if arr.ndim > 1:
+        if arr.shape[1] == 1:
+            arr = arr[:, 0]
+        else:
+            arr = arr.astype(np.float32).mean(axis=1)
+    else:
+        arr = arr.reshape(-1)
+    if arr.dtype != np.int16:
+        if np.issubdtype(arr.dtype, np.floating):
+            arr = np.round(arr)
+        arr = np.clip(arr, -32768, 32767).astype(np.int16)
+    return arr.astype(np.int16, copy=False)
+
+
+def _rms_int16_samples(samples: np.ndarray) -> float:
+    if samples.size == 0:
+        return 0.0
+    values = samples.astype(np.float32)
+    return float(np.sqrt(np.mean(values * values)))
 
 
 class SoundDeviceRecorder:
@@ -299,13 +537,34 @@ class SoundDeviceRecorder:
         except Exception as exc:  # noqa: BLE001
             self.log.warning("could not query audio input devices: %s", exc)
             return None
+        hostapis = query_hostapis(sd)
+        default_name = (
+            query_default_input_name(sd) if not self.cfg.source.strip() else ""
+        )
 
-        device, error = resolve_input_device(devices, self.cfg.source)
-        if error:
-            self.log.warning("%s", error)
+        chosen, error = resolve_input_device(
+            devices,
+            self.cfg.source,
+            hostapis=hostapis,
+            default_name=default_name,
+        )
+        if error or chosen is None:
+            self.log.warning("%s", error or "no input device found")
             return None
 
-        chunks: list[bytes] = []
+        native_sr = max(1, int(round(chosen.default_samplerate)))
+        channels = max(1, min(2, chosen.max_input_channels))
+        block_frames = max(1, int(round(native_sr * 0.1)))
+        self.log.info(
+            "audio input device=%d name=%r hostapi=%r rate=%d channels=%d",
+            chosen.index,
+            chosen.label,
+            chosen.hostapi,
+            native_sr,
+            channels,
+        )
+
+        mono_chunks: list[np.ndarray] = []
         speech = False
         last_loud = 0.0
         blocks = 0
@@ -314,17 +573,21 @@ class SoundDeviceRecorder:
         try:
             try:
                 stream = sd.InputStream(
-                    samplerate=RATE,
-                    channels=1,
+                    samplerate=native_sr,
+                    channels=channels,
                     dtype="int16",
-                    blocksize=BLOCK_FRAMES,
-                    device=device,
+                    blocksize=block_frames,
+                    device=chosen.index,
                 )
                 stream.start()
             except Exception as exc:  # noqa: BLE001 - PortAudioError & friends
                 self.log.warning(
-                    "failed to open audio input device %r: %s",
-                    self.cfg.source or device,
+                    "failed to open audio input device %d %r (%s, %d Hz, %dch): %s",
+                    chosen.index,
+                    chosen.label,
+                    chosen.hostapi or "unknown hostapi",
+                    native_sr,
+                    channels,
                     exc,
                 )
                 return None
@@ -339,36 +602,25 @@ class SoundDeviceRecorder:
                     self.log.info("capture hit max_seconds=%s", self.cfg.max_seconds)
                     break
                 try:
-                    result = stream.read(BLOCK_FRAMES)
+                    result = stream.read(block_frames)
                 except Exception as exc:  # noqa: BLE001
                     self.log.warning("audio input read failed: %s", exc)
                     break
                 data = result[0] if isinstance(result, tuple) else result
-                if isinstance(data, (bytes, bytearray)):
-                    block = bytes(data)
-                else:
-                    try:
-                        block = (
-                            np.asarray(data)
-                            .astype(np.int16, copy=False)
-                            .reshape(-1)
-                            .tobytes()
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        self.log.warning(
-                            "audio input read produced invalid data: %s", exc
-                        )
-                        break
-                if not block:
+                try:
+                    mono = _block_to_mono_int16(data, channels)
+                except Exception as exc:  # noqa: BLE001
+                    self.log.warning("audio input read produced invalid data: %s", exc)
+                    break
+                if mono.size == 0:
                     break
                 now = time.monotonic()
                 if now < skip_until:
-                    # Harmless on WASAPI; keeps pw-record's config semantics.
+                    # Ignore start-up artifacts (same config semantics as pw-record).
                     continue
-                chunks.append(block)
+                mono_chunks.append(mono)
                 blocks += 1
-                block_even = block[:-1] if len(block) % 2 else block
-                rms = _rms_int16(block_even)
+                rms = _rms_int16_samples(mono)
                 if rms > max_rms:
                     max_rms = rms
                 if rms > threshold:
@@ -392,17 +644,31 @@ class SoundDeviceRecorder:
             return None
         if not speech:
             self.log.info(
-                "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs source=%r)",
+                "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs "
+                "device=%r hostapi=%r source=%r)",
                 blocks,
                 max_rms,
                 time.monotonic() - started,
+                chosen.label,
+                chosen.hostapi,
                 self.cfg.source,
             )
             return None
 
-        return _finish_recording(
-            self.runtime_dir, b"".join(chunks), started=started, log=self.log
+        native = np.concatenate(mono_chunks)
+        resampled = resample_to_rate(native, native_sr, RATE)
+        self.log.info(
+            "capture device=%r hostapi=%r native_rate=%d channels=%d "
+            "native_samples=%d out_samples=%d",
+            chosen.label,
+            chosen.hostapi,
+            native_sr,
+            channels,
+            int(native.size),
+            int(resampled.size),
         )
+        data = resampled.astype("<i2", copy=False).tobytes()
+        return _finish_recording(self.runtime_dir, data, started=started, log=self.log)
 
 
 class AudioRecorder:
