@@ -460,3 +460,18 @@ def test_popup_prefers_gdbus(monkeypatch):
     ]
     assert kwargs["stdin"] == notifier_mod.subprocess.DEVNULL
     assert kwargs["start_new_session"] is True
+
+
+def test_recording_indicator_uses_configured_hotkey():
+    from pushnote.config import PreviewConfig
+    from pushnote.notifier import Notifier
+
+    n = Notifier(PreviewConfig())
+    messages: list[str] = []
+    n.popup = lambda message, seconds=5, title="pushnote", _m=messages: _m.append(message)
+
+    n.recording_indicator("Ctrl+Alt+Space")
+    n.recording_indicator("")
+
+    assert "press Ctrl+Alt+Space to stop" in messages[0]
+    assert messages[1] == "● pushnote recording"

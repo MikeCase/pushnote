@@ -36,7 +36,7 @@ class FakeNotifier:
     def popup(self, message, seconds=5, title="pushnote"):
         self.popups.append(message)
 
-    def recording_indicator(self):
+    def recording_indicator(self, hotkey: str = ""):
         pass
 
     def edit(

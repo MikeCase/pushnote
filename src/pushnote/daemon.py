@@ -775,7 +775,7 @@ class Daemon:
             except InvalidTransition:
                 self.machine.force(State.RECORDING)
         self.log.info("state -> recording (attempt %d)", attempt)
-        self.notifier.recording_indicator()
+        self.notifier.recording_indicator(self.cfg.hotkey.toggle)
         threading.Thread(
             target=self._run_attempt,
             args=(attempt, stop_ev, cancel_ev),

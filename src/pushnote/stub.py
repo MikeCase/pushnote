@@ -71,8 +71,14 @@ class StubNotifier:
         self.popups.append(message)
         self.log.info("popup: %s", message)
 
-    def recording_indicator(self) -> None:
-        self.popup("● pushnote recording — press Meta+Alt+N to stop", seconds=8)
+    def recording_indicator(self, hotkey: str = "") -> None:
+        shortcut = (hotkey or "").strip()
+        message = (
+            f"● pushnote recording — press {shortcut} to stop"
+            if shortcut
+            else "● pushnote recording"
+        )
+        self.popup(message, seconds=8)
 
     def edit(
         self,

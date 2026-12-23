@@ -584,11 +584,14 @@ impl Worker {
     }
 
     fn apply_hotkey(&mut self, config: &Value) {
-        let accelerator = model::hotkey_from_config(config);
+        self.set_hotkey(model::hotkey_from_config(config));
+    }
+
+    fn set_hotkey(&mut self, accelerator: String) {
         self.hotkey.set(&accelerator);
         self.hotkey_known = true;
         // Keep the recording pill's "to stop" hint in step with the shortcut.
-        let hint = accelerator.clone();
+        let hint = accelerator;
         self.pill.update(move |p, _| p.hotkey = hint.clone());
     }
 
@@ -608,8 +611,7 @@ impl Worker {
                 self.app.update(move |s, _| s.on_loaded(result));
                 self.app.open();
                 if let Some(accelerator) = hotkey {
-                    self.hotkey.set(&accelerator);
-                    self.hotkey_known = true;
+                    self.set_hotkey(accelerator);
                     self.refresh_stt_models();
                 }
             }
@@ -621,8 +623,7 @@ impl Worker {
                     .map(|bundle| model::hotkey_from_config(&bundle.config));
                 self.app.update(move |s, _| s.on_loaded(result));
                 if let Some(accelerator) = hotkey {
-                    self.hotkey.set(&accelerator);
-                    self.hotkey_known = true;
+                    self.set_hotkey(accelerator);
                     self.refresh_stt_models();
                 }
             }
@@ -636,8 +637,7 @@ impl Worker {
                 self.app.update(move |s, _| s.on_saved(result));
                 // The save applied: grab the new shortcut right away (empty = ungrab).
                 if let Some(accelerator) = hotkey {
-                    self.hotkey.set(&accelerator);
-                    self.hotkey_known = true;
+                    self.set_hotkey(accelerator);
                 }
                 if saved {
                     self.refresh_stt_models();

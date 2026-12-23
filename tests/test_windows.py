@@ -238,7 +238,7 @@ class FakeNotifier:
     def popup(self, *args, **kwargs):
         pass
 
-    def recording_indicator(self):
+    def recording_indicator(self, hotkey: str = ""):
         pass
 
     def edit(self, *args, **kwargs):

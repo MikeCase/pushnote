@@ -239,8 +239,14 @@ class Notifier:
         except OSError as exc:
             log.debug("notification failed: %s", exc)
 
-    def recording_indicator(self) -> None:
-        self.popup("● pushnote recording — press Meta+Alt+N to stop", seconds=8)
+    def recording_indicator(self, hotkey: str = "") -> None:
+        shortcut = (hotkey or "").strip()
+        message = (
+            f"● pushnote recording — press {shortcut} to stop"
+            if shortcut
+            else "● pushnote recording"
+        )
+        self.popup(message, seconds=8)
 
     # ------------------------------------------------------------------
     # preview dispatch
