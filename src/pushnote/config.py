@@ -26,6 +26,7 @@ DEFAULT_ANCHOR_URL = "http://localhost:3240"
 DEFAULT_HOTKEY = "Meta+Alt+N"
 
 PREVIEW_MODES = ["overlay", "auto", "kdialog", "none"]
+WINDOWS_PREVIEW_MODES = ["overlay", "auto", "none"]
 STT_DEVICES = ["cuda", "cpu"]
 STT_COMPUTE_TYPES = ["float16", "int8_float16", "int8", "float32"]
 STT_MODELS = ["large-v3-turbo", "distil-large-v3", "medium", "small"]
@@ -79,6 +80,11 @@ class ConfigError(Exception):
 
 def default_keep_dir() -> str:
     return WINDOWS_DEFAULT_KEEP_DIR if paths.is_windows() else DEFAULT_KEEP_DIR
+
+
+def available_preview_modes() -> list[str]:
+    """Preview modes supported on this platform (no kdialog on Windows)."""
+    return list(WINDOWS_PREVIEW_MODES if paths.is_windows() else PREVIEW_MODES)
 
 
 @dataclass
@@ -769,8 +775,9 @@ def validate_config_dict(raw: object, path: Path | None = None) -> Config:
     mode = _v_str(
         preview_raw.get("mode", defaults.preview.mode), "preview.mode"
     ).strip()
-    if mode not in PREVIEW_MODES:
-        _fail("preview.mode", f"must be one of: {', '.join(PREVIEW_MODES)}")
+    allowed_modes = available_preview_modes()
+    if mode not in allowed_modes:
+        _fail("preview.mode", f"must be one of: {', '.join(allowed_modes)}")
     preview = PreviewConfig(
         mode=mode,
         timeout_s=_v_float(

@@ -3,11 +3,12 @@ import time
 
 import pytest
 
-from pushnote import __version__, ipc
+from pushnote import __version__, ipc, paths
 from pushnote.audio import AudioRecorder
 from pushnote.config import (
     AudioConfig,
     Config,
+    available_preview_modes,
     config_to_dict,
     load_config,
     save_config,
@@ -156,7 +157,12 @@ def test_config_get_over_socket_returns_config_and_meta(tmp_path, monkeypatch):
             "int8",
             "float32",
         ]
-        assert meta["preview_modes"] == ["overlay", "auto", "kdialog", "none"]
+        expected_modes = (
+            ["overlay", "auto", "none"]
+            if paths.is_windows()
+            else ["overlay", "auto", "kdialog", "none"]
+        )
+        assert meta["preview_modes"] == expected_modes == available_preview_modes()
     finally:
         daemon.stop()
 

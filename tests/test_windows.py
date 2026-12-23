@@ -164,6 +164,39 @@ def test_existing_config_without_keep_dir_gets_windows_default(win, tmp_path):
     assert cfg.audio.keep_dir == "%LOCALAPPDATA%/pushnote/audio"
 
 
+def test_windows_preview_modes_meta_and_validation(win, tmp_path):
+    assert config_mod.available_preview_modes() == ["overlay", "auto", "none"]
+
+    daemon = _make_tcp_daemon(tmp_path)
+    meta = daemon._handle_config_get()["meta"]
+    assert meta["preview_modes"] == ["overlay", "auto", "none"]
+
+    payload = config_to_dict(Config())
+    for mode in ("overlay", "auto", "none"):
+        payload["preview"]["mode"] = mode
+        assert validate_config_dict(payload).preview.mode == mode
+
+    payload["preview"]["mode"] = "kdialog"
+    with pytest.raises(config_mod.ConfigError) as excinfo:
+        validate_config_dict(payload)
+    message = str(excinfo.value)
+    assert "preview.mode" in message
+    assert "overlay, auto, none" in message
+
+
+def test_posix_preview_modes_include_kdialog(monkeypatch):
+    monkeypatch.setattr(paths, "is_windows", lambda: False)
+    assert config_mod.available_preview_modes() == [
+        "overlay",
+        "auto",
+        "kdialog",
+        "none",
+    ]
+    payload = config_to_dict(Config())
+    payload["preview"]["mode"] = "kdialog"
+    assert validate_config_dict(payload).preview.mode == "kdialog"
+
+
 # ---------------------------------------------------------------------------
 # IPC TCP transport
 # ---------------------------------------------------------------------------
@@ -1480,12 +1513,17 @@ def test_windows_resolve_overlay_bin_search_order(win, tmp_path, monkeypatch):
 
 
 def test_windows_notifier_popup_is_safe_noop(win, monkeypatch, caplog, tmp_path):
-    monkeypatch.setattr(notifier_mod.shutil, "which", lambda name: None)
+    looked_up: list[str] = []
+    monkeypatch.setattr(
+        notifier_mod.shutil, "which", lambda name: looked_up.append(name) or None
+    )
     monkeypatch.setattr(notifier_mod, "repo_root", lambda: tmp_path / "repo")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
     n = Notifier(PreviewConfig(mode="auto", timeout_s=1.0))
     assert n.overlay_bin is None
     assert n.gdbus is None and n.kdialog is None and n.notify_send is None
+    # POSIX toast tools are never looked up on Windows.
+    assert not {"kdialog", "notify-send", "gdbus"} & set(looked_up)
     with caplog.at_level(logging.DEBUG):
         n.popup("hello", seconds=2)
     assert n.edit("t", "raw") == PreviewResult("save", "raw")

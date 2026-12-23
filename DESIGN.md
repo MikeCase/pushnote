@@ -319,6 +319,9 @@ URL. Optional later: tag captures `voice` so they're filterable.
 - **Toasts:** `notifier.popup` prefers `gdbus` → org.freedesktop.Notifications
   (kdialog's passive popup exits instantly on Plasma 5.27), then kdialog,
   then notify-send.
+- **Windows:** no kdialog, so `preview.mode` is restricted to `overlay`,
+  `auto`, or `none`; when the overlay binary is missing, preview falls back to
+  save-as-is. Desktop notifications are log-only for now.
 - **Rune caveats:** v0.0.1, months old, pre-release, not on crates.io —
   consumed by git rev, API moves under you, issues-only contribution model,
   docs site is private (source + README are the manual). Pin a rev and bump

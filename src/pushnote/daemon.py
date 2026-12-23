@@ -17,12 +17,12 @@ from pathlib import Path
 from . import ipc, paths
 from .audio import AudioRecorder
 from .config import (
-    PREVIEW_MODES,
     STT_COMPUTE_TYPES,
     STT_DEVICES,
     STT_MODELS,
     Config,
     ConfigError,
+    available_preview_modes,
     config_to_dict,
     load_config,
     save_config,
@@ -629,7 +629,7 @@ class Daemon:
             "stt_models": models_mod.suggested_models(cfg.stt.model),
             "stt_devices": list(STT_DEVICES),
             "stt_compute_types": list(STT_COMPUTE_TYPES),
-            "preview_modes": list(PREVIEW_MODES),
+            "preview_modes": available_preview_modes(),
         }
         return {"ok": True, "config": config, "meta": meta}
 

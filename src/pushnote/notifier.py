@@ -158,9 +158,16 @@ class Notifier:
         self.mode = (cfg.mode or "auto").strip().lower()
         self.timeout_s = float(cfg.timeout_s)
         self.overlay_bin = resolve_overlay_bin(cfg.overlay_bin)
-        self.kdialog = shutil.which("kdialog")
-        self.notify_send = shutil.which("notify-send")
-        self.gdbus = shutil.which("gdbus")
+        if paths.is_windows():
+            # No POSIX toast/preview tools on Windows: notifications log-only,
+            # preview falls back to save-as-is.
+            self.kdialog = None
+            self.notify_send = None
+            self.gdbus = None
+        else:
+            self.kdialog = shutil.which("kdialog")
+            self.notify_send = shutil.which("notify-send")
+            self.gdbus = shutil.which("gdbus")
 
     def popup(self, message: str, seconds: int = 5, title: str = "pushnote") -> None:
         """Fire-and-forget toast: gdbus Notify, else kdialog, else notify-send."""

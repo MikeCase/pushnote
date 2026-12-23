@@ -354,6 +354,13 @@ The temp recording lives in `$XDG_RUNTIME_DIR/pushnote/`, state (outbox,
 `.pushnote.toml` in a repo root can list `terms = ["cobra-fang", ...]` to bias
 transcription vocabulary.
 
+### Windows notes
+
+On Windows there is no kdialog, so `preview.mode` accepts `overlay`, `auto`,
+or `none` only (`kdialog` is rejected by config validation). When no overlay
+binary is available, preview falls back to save-as-is. Desktop notifications
+are log-only for now.
+
 ## Privacy
 
 - Audio is captured, transcribed and deleted on the same machine; with
