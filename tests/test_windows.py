@@ -45,6 +45,7 @@ from pushnote.daemon import Daemon
 from pushnote.notifier import Notifier, PreviewResult, resolve_overlay_bin
 from pushnote.note import Note
 from pushnote.sinks import SinkError
+from pushnote.sinks import anchor as anchor_mod
 from pushnote.sinks import command as command_mod
 from pushnote.sinks import notecraft as notecraft_mod
 from pushnote.sinks.command import CommandSink
@@ -158,6 +159,20 @@ def test_default_keep_dir_is_platform_specific(win, monkeypatch):
     win.setattr(paths, "is_windows", lambda: False)
     assert default_keep_dir() == "~/.local/share/pushnote/audio"
     assert AudioConfig().keep_dir == "~/.local/share/pushnote/audio"
+
+
+def test_windows_default_anchor_token_file(win, tmp_path):
+    appdata = tmp_path / "Roaming"
+    win.setenv("APPDATA", str(appdata))
+
+    assert anchor_mod.default_token_file() == "%APPDATA%/pushnote/anchor.token"
+    expected = appdata / "pushnote" / "anchor.token"
+    assert paths.expand_path(anchor_mod.default_token_file()) == expected
+    assert anchor_mod.AnchorSink({}).token_file == expected
+    assert anchor_mod.AnchorSink().token_file == expected
+
+    win.setattr(paths, "is_windows", lambda: False)
+    assert anchor_mod.default_token_file() == "~/.config/pushnote/anchor.token"
 
 
 def test_existing_config_without_keep_dir_gets_windows_default(win, tmp_path):

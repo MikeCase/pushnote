@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pushnote import paths
 from pushnote.config import Config
 from pushnote.context import Context
 from pushnote.note import Note
@@ -14,6 +15,7 @@ from pushnote.sinks.anchor import (
     HttpResult,
     TransportError,
     append_bullet_to_delta,
+    default_token_file,
     delta_text,
     parse_delta,
 )
@@ -709,6 +711,6 @@ def test_registry_and_factory(tmp_path):
 def test_constructor_defaults():
     sink = AnchorSink({})
     assert sink.base_url == "http://localhost:3240"
-    assert sink.token_file == Path("~/.config/pushnote/anchor.token").expanduser()
+    assert sink.token_file == paths.expand_path(default_token_file())
     assert sink.tag == "voice"
     assert sink.timeout_s == 10.0

@@ -470,9 +470,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     anchor_base = str(
         anchor_block.get("base_url", DEFAULT_BASE_URL) or DEFAULT_BASE_URL
     ).rstrip("/")
-    anchor_token_file = Path(
+    anchor_token_file = paths.expand_path(
         str(anchor_block.get("token_file", DEFAULT_TOKEN_FILE) or DEFAULT_TOKEN_FILE)
-    ).expanduser()
+    )
     if anchor_token_file.is_file():
         try:
             token_len = len(anchor_token_file.read_text(encoding="utf-8").strip())

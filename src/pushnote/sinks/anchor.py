@@ -33,7 +33,18 @@ from .registry import register
 log = logging.getLogger("pushnote.sinks.anchor")
 
 DEFAULT_BASE_URL = "http://localhost:3240"
-DEFAULT_TOKEN_FILE = "~/.config/pushnote/anchor.token"
+POSIX_DEFAULT_TOKEN_FILE = "~/.config/pushnote/anchor.token"
+WINDOWS_DEFAULT_TOKEN_FILE = "%APPDATA%/pushnote/anchor.token"
+
+
+def default_token_file() -> str:
+    """Default anchor token path for this platform."""
+    return (
+        WINDOWS_DEFAULT_TOKEN_FILE if paths.is_windows() else POSIX_DEFAULT_TOKEN_FILE
+    )
+
+
+DEFAULT_TOKEN_FILE = default_token_file()
 DEFAULT_TAG = "voice"
 DEFAULT_TIMEOUT_S = 10.0
 
@@ -182,7 +193,7 @@ def _error_detail(res: HttpResult) -> str:
             "key": "token_file",
             "label": "Token file",
             "type": "text",
-            "default": "~/.config/pushnote/anchor.token",
+            "default": default_token_file(),
             "required": True,
         },
         {
@@ -207,7 +218,7 @@ class AnchorSink:
     def __init__(
         self,
         base_url: str | dict | None = None,
-        token_file: str = DEFAULT_TOKEN_FILE,
+        token_file: str | None = None,
         tag: str = DEFAULT_TAG,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         *,
@@ -217,12 +228,12 @@ class AnchorSink:
         if isinstance(base_url, dict):
             block = base_url
             base_url = block.get("base_url", DEFAULT_BASE_URL)
-            token_file = block.get("token_file", DEFAULT_TOKEN_FILE)
+            token_file = block.get("token_file", default_token_file())
             tag = block.get("tag", DEFAULT_TAG)
             timeout_s = block.get("timeout_s", DEFAULT_TIMEOUT_S)
         raw_base = str(base_url or DEFAULT_BASE_URL)
         self.base_url = raw_base.rstrip("/")
-        raw_token_file = str(token_file or DEFAULT_TOKEN_FILE)
+        raw_token_file = str(token_file or default_token_file())
         self.token_file = paths.expand_path(raw_token_file)
         if tag is None:
             self.tag = DEFAULT_TAG

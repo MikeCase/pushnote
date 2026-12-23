@@ -17,6 +17,7 @@ from pushnote.config import (
 from pushnote.context import Context
 from pushnote.daemon import Daemon
 from pushnote.note import Note
+from pushnote.sinks import anchor as anchor_mod
 
 
 class FakeAudio:
@@ -449,7 +450,7 @@ def test_add_notecraft_and_anchor_to_default_config_via_config_set(tmp_path):
         assert resp["config"]["sinks"]["anchor"]["base_url"] == "http://localhost:3240"
         assert (
             resp["config"]["sinks"]["anchor"]["token_file"]
-            == "~/.config/pushnote/anchor.token"
+            == anchor_mod.default_token_file()
         )
         assert resp["config"]["sinks"]["anchor"]["tag"] == "voice"
         assert resp["config"]["sinks"]["anchor"]["timeout_s"] == 10.0
