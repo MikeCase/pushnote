@@ -5,7 +5,9 @@ this file as the GitHub/Forgejo release body instead of GitHub's auto-generated
 changelog, and fails early if it is missing.
 
 Keep them short and human — what changed for someone using the app, not a commit
-list. A handful of bullets is usually enough:
+list. Fixes are batched on `main` and a release is cut when the batch is
+worthwhile (not per commit); a patch release is for something urgent or
+user-facing that can't wait. A handful of bullets is usually enough:
 
 - Lead with the thing that matters most.
 - Group by what the user notices (Highlights / Fixes / Updating).
