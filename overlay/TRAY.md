@@ -27,7 +27,9 @@ pushnote-tray --settings    # ask the running tray to open Settings (starts one 
   as the daemon's `paths.py`. On Windows the daemon listens on TCP loopback
   `127.0.0.1:3946` (`$PUSHNOTE_IPC_PORT` overrides the port). Requests are the daemon's
   JSON-lines protocol on both: `status`, `config.get`, `config.set`, `retry`, `stt.models`,
-  `stt.download`, `toggle`, one connection each, 2 s timeout.
+  `stt.download`, `update.check`, `update.install`, `toggle`, one connection each. Most
+  requests time out after 2 s; `update.check` (30 s) and `update.install` (300 s) wait longer
+  because the daemon answers them only after talking to GitHub.
 - **One tray per session:** on Linux it listens on `pushnote-tray.sock` in that same runtime
   directory; on Windows it listens on TCP loopback `127.0.0.1:3945`
   (`$PUSHNOTE_CONTROL_PORT` overrides the port) and answers a second launch with `ok` before
@@ -42,8 +44,9 @@ pushnote-tray --settings    # ask the running tray to open Settings (starts one 
   Windows).
 - **Background thread:** one thread owns every daemon call: a `status` poll every
   400 ms, plus jobs from the tray, the window and the hotkey listener (`config.get`,
-  `config.set`, `retry`, `stt.models`, `stt.download`, `toggle`). While a model download is
-  running it also refreshes `stt.models` every 800 ms. The UI thread never waits on the daemon.
+  `config.set`, `retry`, `stt.models`, `stt.download`, `update.check`, `update.install`,
+  `toggle`). While a model download is running it also refreshes `stt.models` every 800 ms.
+  The UI thread never waits on the daemon.
 - **Global hotkey:** the tray owns a real native shortcut (`hotkey.rs`): `XGrabKey` on
   Linux/X11 (`x11rb`, pure Rust) and `RegisterHotKey`/`UnregisterHotKey` on Windows
   (`windows-sys`). The accelerator is `config.hotkey.toggle`
@@ -134,6 +137,9 @@ Rebuilt whenever the status changes, and again when the menu is about to open:
   and a second disabled line reads `Hotkey: <reason>` (for example
   `Hotkey: Ctrl+Alt+N is already taken by another app`)
 - separator
+- `Update available: v0.2.3…` — only when the daemon's last GitHub-release check
+  (`status.update`) found a newer version; opens Settings on the Updates pane (or brings
+  Settings forward there, keeping unsaved edits)
 - `Settings…` — opens the Settings window (or brings it forward, keeping unsaved edits)
 - `Retry queued notes` — `{"cmd":"retry"}`; errors are logged to stderr
 - separator
@@ -164,9 +170,9 @@ scrolls). Dark warm-charcoal theme shared with the preview card (`src/theme.rs`)
 
 - **Header:** tally dot, `Pushnote / SETTINGS`, and a status pill (`Daemon · Idle`,
   `Daemon · Recording…`, or `Daemon not running` in red).
-- **Sidebar:** `Notes apps`, `Hotkey`, `Audio`, `Speech to text`, `Preview & outbox`; foot shows
-  the daemon's version, the config path (`~/.config/pushnote/config.toml`) and
-  `Ctrl+S saves · Esc closes`.
+- **Sidebar:** `Notes apps`, `Hotkey`, `Audio`, `Speech to text`, `Preview & outbox`,
+  `Updates`; foot shows the daemon's version, the config path (`~/.config/pushnote/config.toml`)
+  and `Ctrl+S saves · Esc closes`.
 - **Footer:** status line (`Unsaved changes`, `Saving…`, `Saved`, an error, or
   `One field needs a fix before saving.`) and `Reload`, `Close`, `Save`.
 
@@ -286,10 +292,51 @@ opens, when the pane is shown, after a save, and polled every 800 ms while a dow
 Preview mode pills (`overlay`, `auto`, `kdialog`, `none`); overlay program; auto-save after
 (s); outbox check every (s); retry delays (comma-separated seconds).
 
+### Updates
+
+Check GitHub Releases for a newer Pushnote and hand the install to the daemon.
+
+- **Release card:**
+  - **Current version** — `vX.Y.Z` in a monospace pill, from `meta.version` (falling back to the
+    last check's `current`, then `unknown`).
+  - **Latest release** — the daemon's last check, from `update.check` or the `update` object in
+    `status`: `Not checked yet`, `Checking…` (with the pulsing dots; **Check for updates** stays
+    in place disabled while a request is in flight, and while an install is), `You're up to date
+    (vX)` (amber dot), `Update available: vX.Y.Z` (amber dot, with `You're on vX`), or
+    `Couldn't check for updates` (red dot + the daemon's error message).
+  - **Check for updates** sends `{"cmd":"update.check"}` on the worker thread; the reply's
+    top-level fields (`ok`, `current`, `latest`, `has_update`, `release_url`, `checked_at`)
+    update the pane. A failed reply shows its `error` inline.
+- **Install card** (only while `has_update` is true): the **Install update** button (Windows) /
+  **Download update** (Linux), a **Release page** button that opens `release_url` through
+  Rune's URL opener (an open failure is shown inline), and the URL in small monospace. Clicking
+  the install button sends `{"cmd":"update.install"}`:
+  - while the request is in flight and on Windows: `Downloading and starting the installer…
+    Pushnote will restart.` (Linux: `Downloading the update package…`) with the pulsing dots;
+  - Windows reply (`{"ok":true,"installing":true,"version":…}`): `Starting the installer for
+    vX — Pushnote will restart.` and the button stays off for that release;
+  - Linux reply (`{"ok":true,"downloaded":true,"path":…,"command":…,"version":…}`): a status
+    box with `Downloaded vX.`, the saved path, and the install command in a code row with a
+    **Copy** button (`tx.copy`; the label flips to `Copied`) — run it in a terminal;
+  - `{"ok":false,"error":…}`: `Couldn't install the update: …` / `Couldn't download the update:
+    …` in red; the button re-enables for a retry.
+  - A new check for the same release keeps the install output; a different release (or up to
+    date) clears it and re-enables the button.
+- **Auto-check for updates** switch bound to `updates.auto_check` (draft field, default on;
+  old configs without `[updates]` load as on). Hint: "Checks GitHub Releases on startup and
+  daily. No account or telemetry." Like every other field it is saved by **Save** / `Ctrl+S`
+  (`updates: {auto_check: …}` in the full config, unknown keys under `updates` preserved) and
+  reset by **Reload**.
+- The daemon's `status` reply carries its last check as `update` — `{"ok":true,"current":
+  "0.2.2","latest":"v0.2.3","has_update":true,"release_url":…,"checked_at":…}` or `{"ok":false,
+  "error":…}`, absent/null in older daemons. The tray parses it leniently; an unchanged status
+  object never overwrites a fresh manual check, while a changed one updates both the tray menu
+  and the pane. A running status poll does not clobber an in-flight manual check.
+
 ### Save / Reload / Close
 
-**Save** (or `Ctrl+S`) sends the full config with `config.set` (including `audio.keep_dir` and
-`hotkey.toggle`). On `ok` the form is rebuilt from the returned effective config and the footer
+**Save** (or `Ctrl+S`) sends the full config with `config.set` (including `audio.keep_dir`,
+`hotkey.toggle` and `updates.auto_check`). On `ok` the form is rebuilt from the returned effective config and the footer
 says `Saved`; on `{"ok":false,"error":…}` or a daemon error the message appears in the footer
 and in a banner, and edits are kept. Saving also hands the new global hotkey to the shortcut
 listener. **Reload** re-reads `config.get`, discarding edits (and re-syncs the hotkey grab).
@@ -332,8 +379,10 @@ install -Dm644 packaging/pushnote.desktop ~/.local/share/applications/pushnote.d
   ```
 
   The fixture's `config` is the new shape (instances under `sinks` with `type`/`label`/`enabled`,
-  `audio.keep_dir`, `hotkey.toggle`) and its `meta` carries `sink_types`. `stt_models` is an
-  `stt.models` reply applied at startup (cached flags, latest job, cache folder). Scenes:
+  `audio.keep_dir`, `hotkey.toggle`, `updates.auto_check`) and its `meta` carries `sink_types`.
+  `status.update` (same shape as the daemon's `status` reply) sets the update state the tray
+  menu and Updates pane start with. `stt_models` is an `stt.models` reply applied at startup
+  (cached flags, latest job, cache folder). Scenes:
   `apps`, `five` (Command + Webhook filled), `plugin` (a `myapp` plugin type), `add` (chooser
   open), `missing` (required URL error), `default-anchor`, `removed` (default handover),
   `empty` (no apps), `audio`, `audio-keep` (keeping recordings), `audio-high` (threshold 1200),
@@ -342,10 +391,14 @@ install -Dm644 packaging/pushnote.desktop ~/.local/share/applications/pushnote.d
   `large-v3-turbo` is selected), `stt-done`, `stt-error` (failed job), `stt-custom` (typed
   model id), `hotkey` (`Ctrl+Alt+N`), `hotkey-default`, `hotkey-capturing`,
   `hotkey-capturing-hint` (bare-key hint), `hotkey-disabled`, `hotkey-invalid`,
-  `hotkey-unavailable` (grab conflict), `preview`, `dirty`, `saved`, `invalid`, `offline`,
-  `error`, `loading`. The `five`, `plugin` and `missing` scenes move the new cards to the top so
-  one snapshot shows them. `--size 820x1060` gives a taller snapshot that also shows the lower
-  Audio rows.
+  `hotkey-unavailable` (grab conflict), `preview`, `updates` (never checked),
+  `updates-current` (up to date), `updates-available` (v0.2.3 ready to install),
+  `updates-checking`, `updates-error`, `updates-installing`, `updates-started` (installer
+  started), `updates-downloaded` (Linux package + command), `updates-install-error`, `dirty`,
+  `saved`, `invalid`, `offline`, `error`, `loading`. `pane` in the fixture can be `apps`,
+  `hotkey`, `audio`, `stt`, `preview` or `updates`. The `five`, `plugin` and `missing` scenes
+  move the new cards to the top so one snapshot shows them. `--size 820x1060` gives a taller
+  snapshot that also shows the lower Audio rows and the full Updates pane.
 
 ```sh
 # snapshots (debug build: the tooling CLI is debug-only)
@@ -355,7 +408,8 @@ PUSHNOTE_TRAY_FIXTURE=/tmp/fixture-recording.json ./target/debug/pushnote-tray \
     --window pushnote-recording --snap /tmp/pill.png                    # 760x192 (2x)
 
 cargo test    # config build/validate, app add/remove/default rules, schema parsing, save flow,
-              # hotkey grammar/key mapping/debounce, STT model status, slider mapping/dBFS, icons
+              # hotkey grammar/key mapping/debounce, STT model status, update check/install
+              # parsing and state, tray update menu item, slider mapping/dBFS, icons
 python3 packaging/icons/generate.py   # redraw every icon and preview
 ```
 

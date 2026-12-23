@@ -40,7 +40,8 @@ use serde_json::Value;
 
 use hotkey::Hotkey;
 use model::{
-    ConfigBundle, DaemonStatus, DownloadJob, DownloadState, HotkeyStatus, Meta, SttModel, SttModels,
+    ConfigBundle, DaemonStatus, DownloadJob, DownloadState, HotkeyStatus, InstallResult, Meta,
+    SttModel, SttModels, UpdateInfo,
 };
 use state::{Job, Pane, SaveState, State};
 
@@ -58,6 +59,60 @@ const SCENES: &[(&str, fn(&mut State))] = &[
     ("audio", |s| s.pane = Pane::Audio),
     ("stt", |s| s.pane = Pane::Stt),
     ("preview", |s| s.pane = Pane::Preview),
+    // Updates: never checked, up to date, an update available, checking, a failed check, an
+    // install in flight, a Windows-style "installer started" reply, a Linux-style download with
+    // its install command, and a failed install.
+    ("updates", |s| s.pane = Pane::Updates),
+    ("updates-current", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(false)));
+    }),
+    ("updates-available", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(true)));
+    }),
+    ("updates-checking", |s| {
+        s.pane = Pane::Updates;
+        s.updates.checking = true;
+    }),
+    ("updates-error", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Err("network error: timed out".into()));
+    }),
+    ("updates-installing", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(true)));
+        s.updates.installing = true;
+    }),
+    ("updates-started", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(true)));
+        s.on_install_result(Ok(InstallResult {
+            version: "v0.2.3".into(),
+            installing: true,
+            downloaded: false,
+            path: String::new(),
+            command: String::new(),
+        }));
+    }),
+    ("updates-downloaded", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(true)));
+        s.on_install_result(Ok(InstallResult {
+            version: "v0.2.3".into(),
+            installing: false,
+            downloaded: true,
+            path: "/home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+            command: "sudo apt install /home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+        }));
+    }),
+    ("updates-install-error", |s| {
+        s.pane = Pane::Updates;
+        s.on_update_result(Ok(fixture_update(true)));
+        s.on_install_result(Err(
+            "checksum mismatch for pushnote_0.2.3_amd64.deb: expected 9f2c…, got 41ab…".into(),
+        ));
+    }),
     // Notes apps: a longer list with Command and Webhook filled in. New apps are appended to the
     // list; the scene moves them to the top so a single snapshot shows them.
     ("five", |s| {
@@ -272,6 +327,18 @@ fn fixture_stt_models(job: Option<(&str, DownloadState, Option<&str>)>) -> SttMo
     models
 }
 
+/// A canned GitHub-release check for the review scenes: 0.2.2 installed, v0.2.3 available.
+fn fixture_update(has_update: bool) -> UpdateInfo {
+    let latest = if has_update { "v0.2.3" } else { "v0.2.2" };
+    UpdateInfo {
+        current: "0.2.2".into(),
+        latest: latest.into(),
+        has_update,
+        release_url: format!("https://github.com/MikeCase/pushnote/releases/tag/{latest}"),
+        checked_at: "2026-12-23T14:05:07-06:00".into(),
+    }
+}
+
 /// What the tray callback reads when its menu opens: the latest daemon status and the latest
 /// global-shortcut grab state.
 #[derive(Clone, Default)]
@@ -453,6 +520,10 @@ fn start_tray(
             "settings" => {
                 let _ = jobs_for_cb.send(Job::OpenSettings);
             }
+            "update" => {
+                // The "Update available" menu item opens Settings on the Updates pane.
+                let _ = jobs_for_cb.send(Job::OpenSettingsUpdate);
+            }
             "retry" => {
                 let _ = jobs_for_cb.send(Job::Retry);
             }
@@ -597,26 +668,39 @@ impl Worker {
         self.pill.update(move |p, _| p.hotkey = hint.clone());
     }
 
+    /// Tray "Settings…" (or the desktop entry): open the Settings window, or bring it forward
+    /// with its edits. `pane` selects a pane (the tray's "Update available" item opens
+    /// Settings → Updates); `None` keeps the current pane.
+    fn open_settings(&mut self, pane: Option<Pane>) {
+        if self.app.is_visible() {
+            if let Some(pane) = pane {
+                self.app.update(move |s, _| s.show_pane(pane));
+            }
+            self.app.open();
+            return;
+        }
+        let result = load_bundle();
+        let hotkey = result
+            .as_ref()
+            .ok()
+            .map(|bundle| model::hotkey_from_config(&bundle.config));
+        self.app.update(move |s, _| {
+            s.on_loaded(result);
+            if let Some(pane) = pane {
+                s.show_pane(pane);
+            }
+        });
+        self.app.open();
+        if let Some(accelerator) = hotkey {
+            self.set_hotkey(accelerator);
+            self.refresh_stt_models();
+        }
+    }
+
     fn handle_job(&mut self, job: Job) {
         match job {
-            Job::OpenSettings => {
-                if self.app.is_visible() {
-                    // Already open: bring it forward and keep whatever is being edited.
-                    self.app.open();
-                    return;
-                }
-                let result = load_bundle();
-                let hotkey = result
-                    .as_ref()
-                    .ok()
-                    .map(|bundle| model::hotkey_from_config(&bundle.config));
-                self.app.update(move |s, _| s.on_loaded(result));
-                self.app.open();
-                if let Some(accelerator) = hotkey {
-                    self.set_hotkey(accelerator);
-                    self.refresh_stt_models();
-                }
-            }
+            Job::OpenSettings => self.open_settings(None),
+            Job::OpenSettingsUpdate => self.open_settings(Some(Pane::Updates)),
             Job::Reload => {
                 let result = load_bundle();
                 let hotkey = result
@@ -656,6 +740,14 @@ impl Worker {
                 self.app.update(move |s, _| s.on_download_result(&model, result));
                 // Refresh the cache list and job right away; if it is downloading, keep polling.
                 self.refresh_stt_models();
+            }
+            Job::CheckUpdate => {
+                let result = check_update();
+                self.app.update(move |s, _| s.on_update_result(result));
+            }
+            Job::InstallUpdate => {
+                let result = install_update();
+                self.app.update(move |s, _| s.on_install_result(result));
             }
             Job::Toggle => match ipc::toggle() {
                 Ok(reply) => {
@@ -784,6 +876,31 @@ fn download_model(model: &str) -> Result<DownloadJob, String> {
     model::download_from_reply(&reply)
 }
 
+/// Check GitHub Releases through the daemon. Failures (socket, timeout, daemon error) come back
+/// as the message shown in Settings and logged here.
+fn check_update() -> Result<UpdateInfo, String> {
+    let result = match ipc::update_check() {
+        Ok(reply) => model::check_from_reply(&reply),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = &result {
+        eprintln!("pushnote-tray: update check failed: {err}");
+    }
+    result
+}
+
+/// Download (and on Windows start) the pending update through the daemon.
+fn install_update() -> Result<InstallResult, String> {
+    let result = match ipc::update_install() {
+        Ok(reply) => model::install_from_reply(&reply),
+        Err(err) => Err(err),
+    };
+    if let Err(err) = &result {
+        eprintln!("pushnote-tray: update install failed: {err}");
+    }
+    result
+}
+
 // ---------------------------------------------------------------- fixtures
 
 /// `PUSHNOTE_TRAY_FIXTURE=/path/to/fixture.json`: run against canned daemon replies instead of
@@ -821,6 +938,7 @@ fn fixture_from_env() -> Result<Option<Fixture>, String> {
                 .to_owned(),
             pending: count("pending"),
             failed: count("failed"),
+            update: model::parse_update_status(obj.get("update")),
         }
     });
 
@@ -850,6 +968,7 @@ fn fixture_from_env() -> Result<Option<Fixture>, String> {
         Some("audio") => Some(Pane::Audio),
         Some("stt") => Some(Pane::Stt),
         Some("preview") => Some(Pane::Preview),
+        Some("updates") => Some(Pane::Updates),
         Some(other) => return Err(format!("unknown fixture pane {other:?}")),
         None => None,
     };

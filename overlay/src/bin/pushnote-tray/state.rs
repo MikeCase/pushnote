@@ -6,19 +6,21 @@ use std::sync::mpsc::Sender;
 use serde_json::Value;
 
 use crate::config_model::{
-    Draft, Field, Problem, SPEECH_THRESHOLD_MAX, SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP,
-    snap_speech_threshold, speech_threshold_slider_value,
+    snap_speech_threshold, speech_threshold_slider_value, Draft, Field, Problem,
+    SPEECH_THRESHOLD_MAX, SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP,
 };
 use crate::hotkey;
 use crate::model::{
-    ConfigBundle, DaemonStatus, DownloadJob, DownloadState, HotkeyStatus, Meta, ModelStatus,
-    SttModels, selected_model_status,
+    selected_model_status, version_label, ConfigBundle, DaemonStatus, DownloadJob, DownloadState,
+    HotkeyStatus, InstallResult, Meta, ModelStatus, SttModels, UpdateInfo,
 };
 
 /// Work for the background thread that owns the daemon socket.
 pub enum Job {
     /// Tray click or "Settings…": load the config unless the window is already open, then open it.
     OpenSettings,
+    /// The tray's "Update available" item: open Settings on the Updates pane.
+    OpenSettingsUpdate,
     Reload,
     Save(Value),
     Retry,
@@ -26,6 +28,10 @@ pub enum Job {
     FetchSttModels,
     /// Start downloading `model` into the daemon's cache (`stt.download`).
     DownloadModel(String),
+    /// Ask the daemon to check GitHub Releases now (`update.check`).
+    CheckUpdate,
+    /// Ask the daemon to download (and on Windows start) the pending update (`update.install`).
+    InstallUpdate,
     /// The global shortcut was pressed: send `{"cmd":"toggle"}` to the daemon.
     Toggle,
     /// The X11 shortcut listener's grab state changed.
@@ -40,15 +46,17 @@ pub enum Pane {
     Audio,
     Stt,
     Preview,
+    Updates,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 5] = [
+    pub const ALL: [Pane; 6] = [
         Pane::Apps,
         Pane::Hotkey,
         Pane::Audio,
         Pane::Stt,
         Pane::Preview,
+        Pane::Updates,
     ];
 
     pub fn key(self) -> &'static str {
@@ -58,6 +66,7 @@ impl Pane {
             Pane::Audio => "audio",
             Pane::Stt => "stt",
             Pane::Preview => "preview",
+            Pane::Updates => "updates",
         }
     }
 
@@ -68,6 +77,7 @@ impl Pane {
             Pane::Audio => "Audio",
             Pane::Stt => "Speech to text",
             Pane::Preview => "Preview & outbox",
+            Pane::Updates => "Updates",
         }
     }
 
@@ -78,6 +88,7 @@ impl Pane {
             Pane::Audio => "How pushnote listens to your microphone.",
             Pane::Stt => "The Whisper model that turns recordings into text.",
             Pane::Preview => "How transcripts are confirmed, and how failed saves are retried.",
+            Pane::Updates => "Check GitHub Releases for a newer Pushnote.",
         }
     }
 }
@@ -111,6 +122,28 @@ pub struct SttState {
     pub requesting: Option<String>,
 }
 
+/// The Updates pane's state: the last GitHub-release check, any manual check or install in
+/// flight, and what that install reported.
+#[derive(Clone, Debug, Default)]
+pub struct UpdateState {
+    /// The latest check result: from the daemon's status poll or a manual `update.check`.
+    pub result: Option<Result<UpdateInfo, String>>,
+    /// The `update` object last seen in a daemon status reply, so a poll only replaces the
+    /// result when the daemon's own answer changed (a manual check isn't overwritten by an
+    /// older status object).
+    pub from_status: Option<Result<UpdateInfo, String>>,
+    /// True while an `update.check` request is in flight.
+    pub checking: bool,
+    /// True while an `update.install` request is in flight.
+    pub installing: bool,
+    /// The last `update.install` reply, or why it failed, for the current release.
+    pub install: Option<Result<InstallResult, String>>,
+    /// The user copied the install command (the Copy button reads "Copied").
+    pub copied: bool,
+    /// Why the release page couldn't be opened, if it couldn't.
+    pub link_error: Option<String>,
+}
+
 pub struct State {
     pub jobs: Sender<Job>,
     pub pane: Pane,
@@ -129,6 +162,7 @@ pub struct State {
     pub save: SaveState,
     pub field_errors: Vec<(Problem, String)>,
     pub stt: SttState,
+    pub updates: UpdateState,
     pub hotkey_capture: HotkeyCapture,
     /// The tray's global shortcut grab state, as last reported by the X11 listener.
     pub hotkey_status: HotkeyStatus,
@@ -150,6 +184,7 @@ impl State {
             save: SaveState::Idle,
             field_errors: Vec::new(),
             stt: SttState::default(),
+            updates: UpdateState::default(),
             hotkey_capture: HotkeyCapture::default(),
             hotkey_status: HotkeyStatus::Unknown,
         }
@@ -351,7 +386,10 @@ impl State {
 
     /// Whether a model's files are cached (or its download just finished).
     pub fn stt_cached(&self, id: &str) -> bool {
-        self.stt.data.as_ref().is_some_and(|data| data.is_cached(id))
+        self.stt
+            .data
+            .as_ref()
+            .is_some_and(|data| data.is_cached(id))
     }
 
     /// The selected model's cache / download status.
@@ -410,9 +448,117 @@ impl State {
         }
     }
 
+    // ---------------------------------------------------------------- updates
+
+    /// The version the daemon reports for itself (`v0.2.2`), falling back to the last check's
+    /// current version, then "unknown".
+    pub fn current_version(&self) -> String {
+        let meta = self.meta.version.trim();
+        if !meta.is_empty() {
+            return version_label(meta);
+        }
+        if let Some(info) = self.update_info()
+            && !info.current.is_empty()
+        {
+            return version_label(&info.current);
+        }
+        version_label("")
+    }
+
+    /// The last successful update check, if there is one.
+    pub fn update_info(&self) -> Option<&UpdateInfo> {
+        self.updates.result.as_ref()?.as_ref().ok()
+    }
+
+    /// Whether the last successful check found a newer release.
+    pub fn update_available(&self) -> bool {
+        self.update_info().is_some_and(|info| info.has_update)
+    }
+
+    /// The Check for updates button: ask the worker to run `update.check`.
+    pub fn request_update_check(&mut self) {
+        if self.updates.checking || self.updates.installing {
+            return;
+        }
+        self.updates.checking = true;
+        let _ = self.jobs.send(Job::CheckUpdate);
+    }
+
+    /// The worker's answer to `update.check`: the check result or why it failed.
+    pub fn on_update_result(&mut self, result: Result<UpdateInfo, String>) {
+        self.updates.checking = false;
+        self.updates.link_error = None;
+        self.adopt_update(result);
+    }
+
+    /// The Install / Download update button: ask the worker to run `update.install`.
+    pub fn request_install(&mut self) {
+        if self.updates.installing || !self.update_available() {
+            return;
+        }
+        // One download per release: once the installer started or the package is saved, the
+        // button stays off until a check finds a different release.
+        if matches!(self.updates.install, Some(Ok(_))) {
+            return;
+        }
+        self.updates.installing = true;
+        self.updates.install = None;
+        self.updates.copied = false;
+        self.updates.link_error = None;
+        let _ = self.jobs.send(Job::InstallUpdate);
+    }
+
+    /// The worker's answer to `update.install`: the started installer / saved package, or why
+    /// it failed.
+    pub fn on_install_result(&mut self, result: Result<InstallResult, String>) {
+        self.updates.installing = false;
+        self.updates.copied = false;
+        self.updates.install = Some(result);
+    }
+
+    /// The Copy button on the Linux install command.
+    pub fn mark_install_copied(&mut self) {
+        self.updates.copied = true;
+    }
+
+    /// Why the release page couldn't be opened (a successful open clears it).
+    pub fn set_update_link_error(&mut self, message: Option<String>) {
+        self.updates.link_error = message;
+    }
+
+    /// Show `result` as the current check result. A different release (or a new release
+    /// state) drops the previous install output, which belonged to the old version.
+    fn adopt_update(&mut self, result: Result<UpdateInfo, String>) {
+        if let Ok(new) = &result {
+            let same_release = matches!(
+                &self.updates.result,
+                Some(Ok(old)) if old.latest == new.latest && old.has_update == new.has_update
+            );
+            if !same_release && !self.updates.installing {
+                self.updates.install = None;
+                self.updates.copied = false;
+            }
+        }
+        self.updates.result = Some(result);
+    }
+
     // ---------------------------------------------------------------- daemon events
 
     pub fn on_status(&mut self, status: DaemonStatus) {
+        // The status poll carries the daemon's last update check. Adopt it only when the
+        // daemon's own answer changed, so a fresh manual check isn't replaced by an older
+        // status object, and ignore it while a manual check is in flight.
+        match status.update.clone() {
+            Some(update) => {
+                if self.updates.from_status.as_ref() != Some(&update) {
+                    self.updates.from_status = Some(update.clone());
+                    if !self.updates.checking {
+                        self.adopt_update(update);
+                    }
+                }
+            }
+            None => self.updates.from_status = None,
+        }
         self.daemon = status;
     }
 
@@ -718,7 +864,10 @@ mod tests {
         assert!(!state.is_dirty(), "same value is not an edit");
 
         state.set_speech_threshold(1207);
-        assert_eq!(state.draft.speech_threshold.text, "1210", "snapped to the step");
+        assert_eq!(
+            state.draft.speech_threshold.text, "1210",
+            "snapped to the step"
+        );
         assert!(state.is_dirty());
 
         state.nudge_speech_threshold(1);
@@ -728,7 +877,10 @@ mod tests {
         state.limit_speech_threshold(true);
         assert_eq!(state.draft.speech_threshold.text, "2000");
         state.nudge_speech_threshold(1);
-        assert_eq!(state.draft.speech_threshold.text, "2000", "clamped at the top");
+        assert_eq!(
+            state.draft.speech_threshold.text, "2000",
+            "clamped at the top"
+        );
         state.limit_speech_threshold(false);
         assert_eq!(state.draft.speech_threshold.text, "0");
         state.nudge_speech_threshold(-1);
@@ -774,8 +926,14 @@ mod tests {
         assert!(state.stt_cached("large-v3-turbo"));
         assert!(!state.stt_cached("medium"));
         assert!(state.stt_can_download("medium"));
-        assert!(!state.stt_can_download("large-v3-turbo"), "cached models need no download");
-        assert!(!state.stt_can_download(""), "an empty model can't be downloaded");
+        assert!(
+            !state.stt_can_download("large-v3-turbo"),
+            "cached models need no download"
+        );
+        assert!(
+            !state.stt_can_download(""),
+            "an empty model can't be downloaded"
+        );
 
         // Clicking Download sends the job once and blocks a second press while it is in flight.
         state.request_download("medium");
@@ -804,11 +962,20 @@ mod tests {
             ModelStatus::NotDownloaded,
             "switching models while a download runs keeps each status straight"
         );
-        assert!(!state.stt_can_download("custom-tiny"), "one download at a time");
-        assert_eq!(state.stt_active_job().map(|job| job.model.as_str()), Some("medium"));
+        assert!(
+            !state.stt_can_download("custom-tiny"),
+            "one download at a time"
+        );
+        assert_eq!(
+            state.stt_active_job().map(|job| job.model.as_str()),
+            Some("medium")
+        );
 
         // An already-running refusal is shown without losing the model list.
-        state.on_download_result("custom-tiny", Err("a download is already running (medium)".into()));
+        state.on_download_result(
+            "custom-tiny",
+            Err("a download is already running (medium)".into()),
+        );
         assert_eq!(
             state.stt.download_error.as_deref(),
             Some("a download is already running (medium)")
@@ -845,7 +1012,10 @@ mod tests {
 
         // A refused download call itself reports the error; the next request clears it.
         state.on_download_result("custom-tiny", Err("daemon not running".into()));
-        assert_eq!(state.stt.download_error.as_deref(), Some("daemon not running"));
+        assert_eq!(
+            state.stt.download_error.as_deref(),
+            Some("daemon not running")
+        );
         state.request_download("custom-tiny");
         assert_eq!(state.stt.download_error, None);
         assert!(matches!(rx.try_recv(), Ok(Job::DownloadModel(_))));
@@ -973,7 +1143,10 @@ mod tests {
         state.on_hotkey_status(HotkeyStatus::Unavailable("taken".into()));
         assert!(state.hotkey_status.is_unavailable());
         state.on_hotkey_status(HotkeyStatus::Active("Ctrl+Alt+N".into()));
-        assert_eq!(state.hotkey_status, HotkeyStatus::Active("Ctrl+Alt+N".into()));
+        assert_eq!(
+            state.hotkey_status,
+            HotkeyStatus::Active("Ctrl+Alt+N".into())
+        );
     }
 
     #[test]
@@ -996,6 +1169,201 @@ mod tests {
         state.on_loaded(Ok(bundle()));
         assert!(state.load_error.is_none());
         assert!(state.loaded.is_some());
+        assert!(!state.is_dirty());
+    }
+
+    fn update_info(has_update: bool, latest: &str) -> UpdateInfo {
+        UpdateInfo {
+            current: "0.2.2".into(),
+            latest: latest.into(),
+            has_update,
+            release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
+            checked_at: "2026-12-23T14:05:07-06:00".into(),
+        }
+    }
+
+    fn status_with(update: Option<Result<UpdateInfo, String>>) -> DaemonStatus {
+        DaemonStatus {
+            reachable: true,
+            state: "idle".into(),
+            pending: 0,
+            failed: 0,
+            update,
+        }
+    }
+
+    fn update_err(state: &State) -> Option<&str> {
+        state
+            .updates
+            .result
+            .as_ref()?
+            .as_ref()
+            .err()
+            .map(String::as_str)
+    }
+
+    #[test]
+    fn update_check_flows_from_status_and_manual_checks() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        assert_eq!(state.current_version(), "unknown");
+        assert!(state.update_info().is_none());
+        assert!(!state.update_available());
+        assert!(!state.updates.checking);
+
+        // A status poll carrying the daemon's last check fills the pane.
+        state.on_status(status_with(Some(Ok(update_info(true, "v0.2.3")))));
+        assert!(state.update_available());
+        assert_eq!(state.update_info().unwrap().latest, "v0.2.3");
+        assert_eq!(
+            state.current_version(),
+            "v0.2.2",
+            "falls back to the check's current version"
+        );
+        state.meta = Meta::from_value(&json!({"version": "0.2.2"}));
+        assert_eq!(state.current_version(), "v0.2.2", "meta.version wins");
+
+        // The Check button sends one job and blocks a second press while it is in flight.
+        state.request_update_check();
+        assert!(state.updates.checking);
+        assert!(matches!(rx.try_recv(), Ok(Job::CheckUpdate)));
+        state.request_update_check();
+        assert!(rx.try_recv().is_err(), "no double click");
+
+        // The reply arrives: the daemon says we're up to date.
+        state.on_update_result(Ok(update_info(false, "v0.2.3")));
+        assert!(!state.updates.checking);
+        assert!(!state.update_available());
+        assert_eq!(update_err(&state), None);
+
+        // The next status poll still carries the daemon's older "update available" object; it
+        // hasn't changed since it was last seen, so the fresh reply stands.
+        state.on_status(status_with(Some(Ok(update_info(true, "v0.2.3")))));
+        assert!(
+            !state.update_available(),
+            "an unchanged status object is not re-adopted"
+        );
+        assert_eq!(state.update_info().unwrap().latest, "v0.2.3");
+
+        // The daemon's own answer changes (for example the daily check): adopt it.
+        state.on_status(status_with(Some(Ok(update_info(true, "v0.2.4")))));
+        assert_eq!(state.update_info().unwrap().latest, "v0.2.4");
+
+        // A failed status check shows its error without losing what we knew.
+        state.on_status(status_with(Some(Err("network error: timed out".into()))));
+        assert_eq!(update_err(&state), Some("network error: timed out"));
+        assert!(!state.update_available());
+        // A daemon that doesn't report updates leaves the last result alone.
+        state.on_update_result(Ok(update_info(true, "v0.2.4")));
+        state.on_status(status_with(None));
+        assert!(state.update_available());
+
+        // A failed manual check reports the error and re-enables the button.
+        state.request_update_check();
+        let _ = rx.try_recv();
+        state.on_update_result(Err("daemon not running".into()));
+        assert!(!state.updates.checking);
+        assert_eq!(update_err(&state), Some("daemon not running"));
+        assert!(!state.update_available());
+        // A check can't start while an install is in flight.
+        state.updates.installing = true;
+        state.request_update_check();
+        assert!(!state.updates.checking);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn install_requests_follow_the_available_update_and_show_the_reply() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+
+        // No update: nothing to install.
+        state.request_install();
+        assert!(rx.try_recv().is_err());
+        assert!(!state.updates.installing);
+
+        state.on_status(status_with(Some(Ok(update_info(true, "v0.2.3")))));
+        state.request_install();
+        assert!(state.updates.installing);
+        assert!(matches!(rx.try_recv(), Ok(Job::InstallUpdate)));
+        state.request_install();
+        assert!(rx.try_recv().is_err(), "no double click while downloading");
+
+        // A failed install is shown inline and lets the user try again.
+        state.on_install_result(Err("download failed: read timed out".into()));
+        assert!(!state.updates.installing);
+        assert_eq!(
+            state.updates.install,
+            Some(Err("download failed: read timed out".into()))
+        );
+        state.request_install();
+        assert!(matches!(rx.try_recv(), Ok(Job::InstallUpdate)), "retry allowed");
+
+        // Linux-style reply: the saved package and the command to install it.
+        let result = InstallResult {
+            version: "v0.2.3".into(),
+            installing: false,
+            downloaded: true,
+            path: "/home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+            command: "sudo apt install /home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+        };
+        state.on_install_result(Ok(result.clone()));
+        assert!(!state.updates.installing);
+        assert_eq!(state.updates.install, Some(Ok(result)));
+        state.mark_install_copied();
+        assert!(state.updates.copied);
+
+        // A finished install isn't requested again for the same release.
+        state.request_install();
+        assert!(rx.try_recv().is_err());
+        // A new check for the same release keeps the install output.
+        state.on_update_result(Ok(update_info(true, "v0.2.3")));
+        assert!(matches!(state.updates.install, Some(Ok(_))));
+        // A different release clears it.
+        state.on_update_result(Ok(update_info(true, "v0.2.4")));
+        assert!(state.updates.install.is_none());
+        assert!(!state.updates.copied);
+
+        // Opening the release page: a failure is kept, a new check clears it.
+        state.set_update_link_error(Some("Couldn't open the release page: not a valid link".into()));
+        assert!(state.updates.link_error.is_some());
+        state.on_update_result(Ok(update_info(true, "v0.2.4")));
+        assert!(state.updates.link_error.is_none());
+        state.set_update_link_error(Some("boom".into()));
+        state.set_update_link_error(None);
+        assert!(state.updates.link_error.is_none());
+    }
+
+    #[test]
+    fn updates_auto_check_saves_reloads_and_stays_in_sync() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = State::new(tx);
+        state.on_loaded(Ok(bundle()));
+        assert!(state.draft.updates_auto_check, "defaults on");
+        assert!(!state.is_dirty());
+
+        state.draft.updates_auto_check = false;
+        state.edited();
+        assert!(state.is_dirty());
+        state.request_save();
+        let Job::Save(config) = rx.try_recv().expect("save job") else {
+            panic!("expected a Save job");
+        };
+        assert_eq!(config["updates"], json!({"auto_check": false}));
+        state.on_saved(Ok(config));
+        assert!(!state.is_dirty());
+        assert!(!state.draft.updates_auto_check, "draft follows the saved config");
+
+        // Reload discards the edit and re-reads `updates.auto_check` from the daemon.
+        state.draft.updates_auto_check = true;
+        state.request_reload();
+        assert!(matches!(rx.try_recv(), Ok(Job::Reload)));
+        let mut bundle = bundle();
+        bundle.config["updates"] = json!({"auto_check": false});
+        state.on_loaded(Ok(bundle));
+        assert!(!state.draft.updates_auto_check);
         assert!(!state.is_dirty());
     }
 }

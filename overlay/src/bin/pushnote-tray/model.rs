@@ -13,6 +13,10 @@ pub struct DaemonStatus {
     pub state: String,
     pub pending: u32,
     pub failed: u32,
+    /// The daemon's last GitHub-release check (`status.update`): `Some(Ok(..))` with what it
+    /// found, `Some(Err(..))` when the check failed, `None` when the daemon doesn't report one
+    /// (older daemons, or before the first check).
+    pub update: Option<Result<UpdateInfo, String>>,
 }
 
 impl Default for DaemonStatus {
@@ -22,6 +26,7 @@ impl Default for DaemonStatus {
             state: String::new(),
             pending: 0,
             failed: 0,
+            update: None,
         }
     }
 }
@@ -32,8 +37,13 @@ impl DaemonStatus {
         let Ok(reply) = ipc::status() else {
             return Self::default();
         };
+        Self::from_reply(&reply).unwrap_or_default()
+    }
+
+    /// Parse a `status` reply; `None` when the daemon didn't answer `ok`.
+    pub fn from_reply(reply: &Value) -> Option<Self> {
         if reply.get("ok").and_then(Value::as_bool) != Some(true) {
-            return Self::default();
+            return None;
         }
         let state = reply
             .get("state")
@@ -50,12 +60,13 @@ impl DaemonStatus {
                 .map(|n| n.min(u32::MAX as u64) as u32)
                 .unwrap_or(0)
         };
-        Self {
+        Some(Self {
             reachable: true,
             state,
             pending: count("pending"),
             failed: count("failed"),
-        }
+            update: parse_update_status(reply.get("update")),
+        })
     }
 
     pub fn recording(&self) -> bool {
@@ -102,6 +113,152 @@ impl DaemonStatus {
         } else {
             "Daemon not running".into()
         }
+    }
+}
+
+// ---------------------------------------------------------------- updates
+
+/// What a GitHub-release check found (`status.update` or an `update.check` reply).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateInfo {
+    /// The version the daemon reports it is running, for example `0.2.2`.
+    pub current: String,
+    /// The latest release tag, for example `v0.2.3`.
+    pub latest: String,
+    pub has_update: bool,
+    /// The release's GitHub page.
+    pub release_url: String,
+    /// When the daemon ran the check (ISO 8601 with its local offset), or empty.
+    pub checked_at: String,
+}
+
+/// What `{"cmd":"update.install"}` reports back: on Windows the installer was started; on
+/// Linux the package was downloaded, with the command to install it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallResult {
+    /// The release tag being installed, for example `v0.2.3`.
+    pub version: String,
+    /// Windows: the installer is running (Pushnote will restart).
+    pub installing: bool,
+    /// Linux: the package was saved to `path`.
+    pub downloaded: bool,
+    pub path: String,
+    /// Linux: the command to run in a terminal to install the saved package.
+    pub command: String,
+}
+
+/// The optional `update` object from a `status` reply: `None` when it is missing, null or not
+/// an object (older daemons), `Some(Ok(..))` for a check result, `Some(Err(..))` for a failed one.
+pub fn parse_update_status(value: Option<&Value>) -> Option<Result<UpdateInfo, String>> {
+    let value = value?;
+    if !value.is_object() {
+        return None;
+    }
+    match value.get("ok").and_then(Value::as_bool) {
+        Some(true) => Some(Ok(update_info_from(value))),
+        Some(false) => Some(Err(ipc::reply_error(
+            value,
+            "the daemon's last update check failed",
+        ))),
+        None => None,
+    }
+}
+
+/// Parse an `update.check` reply: the fresh check result (fields at the top level), or the
+/// daemon's reason it couldn't check.
+pub fn check_from_reply(reply: &Value) -> Result<UpdateInfo, String> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ipc::reply_error(
+            reply,
+            "the daemon couldn't check for updates",
+        ));
+    }
+    Ok(update_info_from(reply))
+}
+
+fn update_info_from(value: &Value) -> UpdateInfo {
+    UpdateInfo {
+        current: text(value, "current"),
+        latest: text(value, "latest"),
+        has_update: value
+            .get("has_update")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        release_url: text(value, "release_url"),
+        checked_at: text(value, "checked_at"),
+    }
+}
+
+/// Parse an `update.install` reply: the started installer or the downloaded package, or the
+/// daemon's reason it couldn't install. Missing fields stay empty, so older replies still parse.
+pub fn install_from_reply(reply: &Value) -> Result<InstallResult, String> {
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(ipc::reply_error(
+            reply,
+            "the daemon couldn't install the update",
+        ));
+    }
+    Ok(InstallResult {
+        version: text(reply, "version"),
+        installing: bool_field(reply, "installing"),
+        downloaded: bool_field(reply, "downloaded"),
+        path: text(reply, "path"),
+        command: text(reply, "command"),
+    })
+}
+
+fn bool_field(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// A version for display: `0.2.2` and `v0.2.2` both read `v0.2.2`; empty reads `unknown`.
+pub fn version_label(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        "unknown".into()
+    } else if raw.starts_with(['v', 'V']) {
+        raw.to_owned()
+    } else {
+        format!("v{raw}")
+    }
+}
+
+/// A daemon timestamp (`2026-12-23T14:05:07-06:00`) as `2026-12-23 14:05`, or as it came when
+/// it isn't one. `None` when there is no timestamp.
+pub fn checked_at_text(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let iso = bytes.len() >= 16
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && matches!(bytes[10], b'T' | b' ')
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
+        && bytes[13] == b':'
+        && bytes[14..16].iter().all(u8::is_ascii_digit);
+    if iso {
+        Some(format!("{} {}", &raw[..10], &raw[11..16]))
+    } else {
+        Some(raw.to_owned())
+    }
+}
+
+/// The tray menu's callout when the daemon's last check found a newer release, for example
+/// `Update available: v0.2.3…`.
+pub fn update_menu_label(status: &DaemonStatus) -> Option<String> {
+    let info = status.update.as_ref()?.as_ref().ok()?;
+    if !info.has_update {
+        return None;
+    }
+    if info.latest.is_empty() {
+        Some("Update available…".into())
+    } else {
+        Some(format!("Update available: {}…", info.latest))
     }
 }
 
@@ -516,6 +673,10 @@ pub fn tray_menu(status: &DaemonStatus, hotkey: &HotkeyStatus) -> Vec<TrayItem> 
         items.push(TrayItem::action("hotkey", format!("Hotkey: {reason}")).enabled(false));
     }
     items.push(TrayItem::Separator);
+    // A newer release the daemon found: a shortcut straight to Settings → Updates.
+    if let Some(label) = update_menu_label(status) {
+        items.push(TrayItem::action("update", label));
+    }
     items.push(TrayItem::action("settings", "Settings…"));
     items.push(TrayItem::action("retry", "Retry queued notes"));
     items.push(TrayItem::Separator);
@@ -613,7 +774,9 @@ impl SttModels {
 
     /// Whether `id`'s files are cached, or the latest job finished downloading it.
     pub fn is_cached(&self, id: &str) -> bool {
-        self.models.iter().any(|model| model.id == id && model.cached)
+        self.models
+            .iter()
+            .any(|model| model.id == id && model.cached)
             || self
                 .job
                 .as_ref()
@@ -773,6 +936,7 @@ mod tests {
                 state: state.to_owned(),
                 pending: count("pending"),
                 failed: count("failed"),
+                update: None,
             }
         };
         let idle = fetch(json!({"ok": true, "state": "idle"}));
@@ -825,13 +989,17 @@ mod tests {
             state: "recording".into(),
             pending: 1,
             failed: 0,
+            update: None,
         };
         assert_eq!(
             ids(&tray_menu(&busy, &HotkeyStatus::Unknown)),
             ["status", "queued", "settings", "retry", "quit"]
         );
         // A normal grab (or none configured) leaves the menu and tooltip as they were.
-        for quiet in [HotkeyStatus::Active("Ctrl+Alt+N".into()), HotkeyStatus::Disabled] {
+        for quiet in [
+            HotkeyStatus::Active("Ctrl+Alt+N".into()),
+            HotkeyStatus::Disabled,
+        ] {
             assert_eq!(
                 ids(&tray_menu(&busy, &quiet)),
                 ["status", "queued", "settings", "retry", "quit"]
@@ -843,15 +1011,22 @@ mod tests {
         }
         // An unavailable grab is named in the status line, the tooltip, and a menu line with
         // the reason so the conflict is obvious.
-        let unavailable = HotkeyStatus::Unavailable("Ctrl+Alt+N is already taken by another app".into());
+        let unavailable =
+            HotkeyStatus::Unavailable("Ctrl+Alt+N is already taken by another app".into());
         assert!(unavailable.is_unavailable());
         let menu = tray_menu(&busy, &unavailable);
-        assert_eq!(ids(&menu), ["status", "queued", "hotkey", "settings", "retry", "quit"]);
+        assert_eq!(
+            ids(&menu),
+            ["status", "queued", "hotkey", "settings", "retry", "quit"]
+        );
         let text = |item: &TrayItem| match item {
             TrayItem::Action { label, .. } => Some(label.clone()),
             _ => None,
         };
-        assert_eq!(text(&menu[0]).as_deref(), Some("Pushnote — Recording… · hotkey unavailable"));
+        assert_eq!(
+            text(&menu[0]).as_deref(),
+            Some("Pushnote — Recording… · hotkey unavailable")
+        );
         assert_eq!(
             text(&menu[2]).as_deref(),
             Some("Hotkey: Ctrl+Alt+N is already taken by another app")
@@ -887,7 +1062,10 @@ mod tests {
             "Meta+Alt+N",
             "an older daemon without the section gets the default"
         );
-        assert_eq!(hotkey_from_config(&json!({"hotkey": {"toggle": 5}})), "Meta+Alt+N");
+        assert_eq!(
+            hotkey_from_config(&json!({"hotkey": {"toggle": 5}})),
+            "Meta+Alt+N"
+        );
         assert_eq!(hotkey_from_config(&json!({"hotkey": null})), "Meta+Alt+N");
     }
 
@@ -994,7 +1172,10 @@ mod tests {
         assert_eq!(ids, ["large-v3-turbo", "medium", "small"]);
         assert!(stt.is_cached("large-v3-turbo"));
         assert!(!stt.is_cached("medium"));
-        assert!(!stt.is_cached("small"), "a missing cached flag means not cached");
+        assert!(
+            !stt.is_cached("small"),
+            "a missing cached flag means not cached"
+        );
         assert!(!stt.is_cached("nope"));
         let job = stt.job.as_ref().expect("job");
         assert_eq!(job.model, "medium");
@@ -1173,5 +1354,257 @@ mod tests {
             APP_ICON_PNG[23],
         ]);
         assert_eq!((width, height), (256, 256));
+    }
+
+    #[test]
+    fn status_reply_parses_the_optional_update_object() {
+        // Newer daemon: an update object rides inside the status reply.
+        let check = json!({
+            "ok": true,
+            "current": "0.2.2",
+            "latest": "v0.2.3",
+            "has_update": true,
+            "release_url": "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3",
+            "checked_at": "2026-12-23T14:05:07-06:00",
+            "assets": [{"name": "pushnote_0.2.3_amd64.deb"}],
+        });
+        let status = DaemonStatus::from_reply(&json!({
+            "ok": true, "state": "idle", "outbox": {"pending": 0}, "update": check,
+        }))
+        .expect("parsed");
+        assert!(status.reachable);
+        let info = status
+            .update
+            .as_ref()
+            .expect("update")
+            .as_ref()
+            .expect("ok");
+        assert_eq!(info.current, "0.2.2");
+        assert_eq!(info.latest, "v0.2.3");
+        assert!(info.has_update);
+        assert_eq!(
+            info.release_url,
+            "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3"
+        );
+        assert_eq!(info.checked_at, "2026-12-23T14:05:07-06:00");
+
+        // A failed check keeps its error message.
+        let failed = DaemonStatus::from_reply(&json!({
+            "ok": true, "state": "idle",
+            "update": {"ok": false, "error": "network error: timed out", "checked_at": "..."},
+        }))
+        .expect("parsed");
+        assert_eq!(failed.update, Some(Err("network error: timed out".into())));
+        let unnamed = DaemonStatus::from_reply(&json!({
+            "ok": true, "update": {"ok": false},
+        }))
+        .expect("parsed");
+        assert_eq!(
+            unnamed.update,
+            Some(Err("the daemon's last update check failed".into()))
+        );
+
+        // Older daemons omit `update`, or send null: no update state, not an error.
+        for reply in [
+            json!({"ok": true, "state": "idle"}),
+            json!({"ok": true, "state": "idle", "update": null}),
+            json!({"ok": true, "state": "idle", "update": "soon"}),
+            json!({"ok": true, "state": "idle", "update": {"latest": "v9.9.9"}}),
+        ] {
+            let parsed = DaemonStatus::from_reply(&reply).expect("parsed");
+            assert_eq!(parsed.update, None, "{reply}");
+        }
+        // Lenient fields: missing values stay empty, has_update defaults off.
+        let sparse = DaemonStatus::from_reply(&json!({
+            "ok": true, "update": {"ok": true, "latest": " v0.2.4 "},
+        }))
+        .expect("parsed");
+        let info = sparse.update.expect("update").expect("ok");
+        assert_eq!(info.latest, "v0.2.4");
+        assert!(!info.has_update);
+        assert!(info.current.is_empty() && info.release_url.is_empty());
+        // Not an ok reply at all is not a reachable daemon.
+        assert!(DaemonStatus::from_reply(&json!({"ok": false, "error": "nope"})).is_none());
+    }
+
+    #[test]
+    fn check_reply_parses_top_level_fields_and_refusals() {
+        let info = check_from_reply(&json!({
+            "ok": true,
+            "current": "0.2.2",
+            "latest": "v0.2.3",
+            "has_update": true,
+            "release_url": "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3",
+            "checked_at": "2026-12-23T14:05:07-06:00",
+            "assets": [{"name": "Pushnote-Setup-0.2.3.exe", "url": "https://example.test/x", "size": 42}]
+        }))
+        .expect("checked");
+        assert_eq!(info.current, "0.2.2");
+        assert_eq!(info.latest, "v0.2.3");
+        assert!(info.has_update);
+        assert_eq!(
+            info.release_url,
+            "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3"
+        );
+        let up_to_date = check_from_reply(&json!({
+            "ok": true, "current": "0.2.3", "latest": "v0.2.3", "has_update": false,
+        }))
+        .expect("checked");
+        assert!(!up_to_date.has_update);
+        assert_eq!(
+            check_from_reply(&json!({
+                "ok": false,
+                "error": "GitHub API rate limit or access denied (HTTP 403)",
+            }))
+            .expect_err("failed"),
+            "GitHub API rate limit or access denied (HTTP 403)"
+        );
+        assert_eq!(
+            check_from_reply(&json!({"ok": false})).expect_err("failed"),
+            "the daemon couldn't check for updates"
+        );
+        // A daemon that doesn't know the command.
+        assert_eq!(
+            check_from_reply(&json!({"ok": false, "error": "unknown command: update.check"}))
+                .expect_err("failed"),
+            "unknown command: update.check"
+        );
+        // Lenient when fields are missing.
+        let bare = check_from_reply(&json!({"ok": true})).expect("ok");
+        assert!(!bare.has_update && bare.latest.is_empty());
+    }
+
+    #[test]
+    fn install_reply_parses_windows_linux_and_refusals() {
+        let win = install_from_reply(&json!({
+            "ok": true, "installing": true, "version": "v0.2.3",
+        }))
+        .expect("installing");
+        assert!(win.installing);
+        assert!(!win.downloaded);
+        assert_eq!(win.version, "v0.2.3");
+        assert!(win.path.is_empty() && win.command.is_empty());
+
+        let linux = install_from_reply(&json!({
+            "ok": true,
+            "downloaded": true,
+            "path": "/home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb",
+            "command": "sudo apt install /home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb",
+            "version": "v0.2.3",
+        }))
+        .expect("downloaded");
+        assert!(linux.downloaded);
+        assert!(!linux.installing);
+        assert_eq!(
+            linux.path,
+            "/home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb"
+        );
+        assert_eq!(
+            linux.command,
+            "sudo apt install /home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb"
+        );
+        assert_eq!(linux.version, "v0.2.3");
+
+        assert_eq!(
+            install_from_reply(&json!({"ok": false, "error": "up to date"})).expect_err("refused"),
+            "up to date"
+        );
+        assert_eq!(
+            install_from_reply(&json!({"ok": false})).expect_err("refused"),
+            "the daemon couldn't install the update"
+        );
+        let bare = install_from_reply(&json!({"ok": true})).expect("ok");
+        assert_eq!(bare, InstallResult::default());
+    }
+
+    #[test]
+    fn tray_menu_shows_an_update_item_only_when_one_is_available() {
+        let ids = |menu: &[TrayItem]| {
+            menu.iter()
+                .filter_map(|item| match item {
+                    TrayItem::Action { id, .. } => Some(id.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let label = |menu: &[TrayItem], id: &str| {
+            menu.iter().find_map(|item| match item {
+                TrayItem::Action {
+                    id: item_id, label, ..
+                } if item_id == id => Some(label.clone()),
+                _ => None,
+            })
+        };
+        let info = |has_update: bool, latest: &str| UpdateInfo {
+            current: "0.2.2".into(),
+            latest: latest.into(),
+            has_update,
+            release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
+            checked_at: "2026-12-23T14:05:07-06:00".into(),
+        };
+        let status_with = |update| DaemonStatus {
+            reachable: true,
+            state: "idle".into(),
+            pending: 0,
+            failed: 0,
+            update,
+        };
+
+        let available = status_with(Some(Ok(info(true, "v0.2.3"))));
+        let menu = tray_menu(&available, &HotkeyStatus::Unknown);
+        assert_eq!(
+            ids(&menu),
+            ["status", "update", "settings", "retry", "quit"]
+        );
+        assert_eq!(
+            label(&menu, "update").as_deref(),
+            Some("Update available: v0.2.3…")
+        );
+        assert_eq!(
+            update_menu_label(&available).as_deref(),
+            Some("Update available: v0.2.3…")
+        );
+
+        // Up to date, a failed check, or no report at all leaves the menu as it was.
+        for quiet in [
+            status_with(Some(Ok(info(false, "v0.2.2")))),
+            status_with(Some(Err("network error".into()))),
+            status_with(None),
+            DaemonStatus::default(),
+        ] {
+            assert_eq!(
+                ids(&tray_menu(&quiet, &HotkeyStatus::Unknown)),
+                ["status", "settings", "retry", "quit"],
+                "{quiet:?}"
+            );
+            assert_eq!(update_menu_label(&quiet), None);
+        }
+        // A missing tag still gets a sensible label.
+        let bare = status_with(Some(Ok(info(true, ""))));
+        assert_eq!(
+            update_menu_label(&bare).as_deref(),
+            Some("Update available…")
+        );
+    }
+
+    #[test]
+    fn version_and_checked_at_display_helpers() {
+        assert_eq!(version_label("0.2.2"), "v0.2.2");
+        assert_eq!(version_label(" v0.2.3 "), "v0.2.3");
+        assert_eq!(version_label("V0.2.3"), "V0.2.3");
+        assert_eq!(version_label(""), "unknown");
+        assert_eq!(version_label("  "), "unknown");
+
+        assert_eq!(
+            checked_at_text("2026-12-23T14:05:07-06:00").as_deref(),
+            Some("2026-12-23 14:05")
+        );
+        assert_eq!(
+            checked_at_text("2026-12-23 14:05:07").as_deref(),
+            Some("2026-12-23 14:05")
+        );
+        assert_eq!(checked_at_text("2026-12-23").as_deref(), Some("2026-12-23"));
+        assert_eq!(checked_at_text("just now").as_deref(), Some("just now"));
+        assert_eq!(checked_at_text("   "), None);
     }
 }

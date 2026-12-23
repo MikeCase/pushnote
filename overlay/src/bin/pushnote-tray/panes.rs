@@ -1,21 +1,28 @@
-//! The four settings panes: Notes apps, Audio, Speech to text, Preview & outbox. Each is a
-//! column of cards built from `widgets` and driven by `State`'s draft.
+//! The settings panes: Notes apps, Hotkey, Audio, Speech to text, Preview & outbox and Updates.
+//! Each is a column of cards built from `widgets` and driven by `State`'s draft and daemon
+//! state.
 
-use rune::{Color, Cursor, El, ScrollSpec, TextEdit, Tx, col, edit_access, edit_access_opt, el, row, spacer, text};
+use rune::{
+    col, edit_access, edit_access_opt, el, row, spacer, text, Color, Cursor, El, ScrollSpec,
+    TextEdit, Tx,
+};
 
 use crate::config_model::{
-    DEFAULT_KEEP_DIR, Field, FieldControl, SinkField, SinkInstance, SPEECH_THRESHOLD_MAX,
-    SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP, dbfs_text, expand_home, parse_speech_threshold,
-    speech_threshold_slider_value,
+    dbfs_text, expand_home, parse_speech_threshold, speech_threshold_slider_value, Field,
+    FieldControl, SinkField, SinkInstance, DEFAULT_KEEP_DIR, SPEECH_THRESHOLD_MAX,
+    SPEECH_THRESHOLD_MIN, SPEECH_THRESHOLD_STEP,
 };
 use crate::hotkey;
-use crate::model::{DownloadState, FieldKind, FieldOption, HotkeyStatus, ModelStatus};
+use crate::model::{
+    checked_at_text, version_label, DownloadState, FieldKind, FieldOption, HotkeyStatus,
+    ModelStatus,
+};
 use crate::state::Pane;
 use crate::theme as t;
 use crate::widgets::{
-    card, dim, ghost_small_button, pills, quiet_button, row_block, row_two, section, slider,
-    small_primary_button, spinner, switch, text_field, text_field_opt, Choice, FieldOpts,
-    SliderSpec, FIELD_HEIGHT,
+    card, dim, ghost_button, ghost_small_button, pills, primary_button, quiet_button, row_block,
+    row_two, row_with, section, slider, small_primary_button, spinner, switch, text_field,
+    text_field_opt, Choice, FieldOpts, SliderSpec, FIELD_HEIGHT,
 };
 use crate::State;
 
@@ -33,6 +40,7 @@ pub fn pane(s: &State) -> El {
         Pane::Audio => audio(s),
         Pane::Stt => stt(s),
         Pane::Preview => preview(s),
+        Pane::Updates => updates(s),
     }
 }
 
@@ -122,25 +130,24 @@ fn apps(s: &State) -> El {
         .wrap()
         .grow(1.0)
         .min_w(0.0);
-    let mut list = col()
-        .key("sink-cards")
-        .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .key("apps-head")
-                .w_full()
-                .px(12.0)
-                .gap(12.0)
-                .items_center()
-                .child(intro)
-                .child(add_app_button()),
-        );
+    let mut list = col().key("sink-cards").w_full().gap(10.0).child(
+        row()
+            .key("apps-head")
+            .w_full()
+            .px(12.0)
+            .gap(12.0)
+            .items_center()
+            .child(intro)
+            .child(add_app_button()),
+    );
     if let Some(error) = s.sinks_error() {
         list = list.child(
-            el().key("sinks-error")
-                .px(12.0)
-                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+            el().key("sinks-error").px(12.0).child(
+                text(error.to_owned())
+                    .font(t::ERROR)
+                    .color(t::error())
+                    .wrap(),
+            ),
         );
     }
     if s.draft.sinks.is_empty() {
@@ -160,7 +167,11 @@ fn no_apps_card() -> El {
         .px(12.0)
         .py(12.0)
         .gap(2.0)
-        .child(text("No notes apps yet".to_owned()).font(t::ROW).color(t::ink()))
+        .child(
+            text("No notes apps yet".to_owned())
+                .font(t::ROW)
+                .color(t::ink()),
+        )
         .child(
             text("Add one below to choose where pushnote files your notes.".to_owned())
                 .font(t::DESC)
@@ -190,7 +201,11 @@ fn add_app_button() -> El {
         .focus_ring(2.0, 2.0, t::amber().alpha(0.5))
         .focus_ring_radius(12.0)
         .on_press(|s: &mut State, _tx: &mut Tx| s.open_add())
-        .child(text("+  Add notes app").font(t::ADD_BUTTON).color(t::ink_soft()))
+        .child(
+            text("+  Add notes app")
+                .font(t::ADD_BUTTON)
+                .color(t::ink_soft()),
+        )
 }
 
 /// Accessor for a notes-app field's text edit (text and number fields).
@@ -206,15 +221,31 @@ fn sink_field_lens(
 }
 
 /// Accessor for a notes-app's name.
-fn sink_label_lens(id: String) -> impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static {
-    edit_access_opt(move |s: &mut State| s.draft.instance_mut(&id).map(|instance| &mut instance.label))
+fn sink_label_lens(
+    id: String,
+) -> impl for<'a> Fn(&'a mut State) -> Option<&'a mut TextEdit> + 'static {
+    edit_access_opt(move |s: &mut State| {
+        s.draft
+            .instance_mut(&id)
+            .map(|instance| &mut instance.label)
+    })
 }
 
 /// Path- and code-like fields read better in the mono face.
 fn mono_key(key: &str) -> bool {
-    ["url", "dir", "file", "path", "command", "headers", "notebooks", "token", "host"]
-        .iter()
-        .any(|needle| key.contains(needle))
+    [
+        "url",
+        "dir",
+        "file",
+        "path",
+        "command",
+        "headers",
+        "notebooks",
+        "token",
+        "host",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
 }
 
 fn sink_card(s: &State, instance: &SinkInstance) -> El {
@@ -256,7 +287,10 @@ fn sink_card(s: &State, instance: &SinkInstance) -> El {
     }
     let toggle_id = instance.id.clone();
     let toggle_label = if is_default {
-        format!("{} is the default app and always enabled", instance.label.text)
+        format!(
+            "{} is the default app and always enabled",
+            instance.label.text
+        )
     } else {
         format!("Enable {}", instance.label.text)
     };
@@ -294,12 +328,15 @@ fn sink_card(s: &State, instance: &SinkInstance) -> El {
         );
     if instance.missing_type {
         type_line = type_line.child(
-            text("This app type isn't available right now, so its settings can't be edited here.".to_owned())
-                .font(t::DESC)
-                .color(t::error())
-                .grow(1.0)
-                .min_w(0.0)
-                .wrap(),
+            text(
+                "This app type isn't available right now, so its settings can't be edited here."
+                    .to_owned(),
+            )
+            .font(t::DESC)
+            .color(t::error())
+            .grow(1.0)
+            .min_w(0.0)
+            .wrap(),
         );
     } else if !instance.type_description.is_empty() {
         type_line = type_line.child(
@@ -321,9 +358,12 @@ fn sink_card(s: &State, instance: &SinkInstance) -> El {
         .child(type_line);
     if let Some(error) = name_error {
         header = header.child(
-            el().px(12.0)
-                .pt(2.0)
-                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+            el().px(12.0).pt(2.0).child(
+                text(error.to_owned())
+                    .font(t::ERROR)
+                    .color(t::error())
+                    .wrap(),
+            ),
         );
     }
 
@@ -355,7 +395,9 @@ fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed:
 
     match &field.control {
         FieldControl::Text(edit) => {
-            let mut opts = FieldOpts::new(TEXT_FIELD_W).disabled(dimmed).error(error.is_some());
+            let mut opts = FieldOpts::new(TEXT_FIELD_W)
+                .disabled(dimmed)
+                .error(error.is_some());
             if mono_key(&key) {
                 opts = opts.mono();
             }
@@ -366,7 +408,10 @@ fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed:
                 sink_field_lens(inst_id.clone(), key.clone()),
                 opts,
             );
-            dim(row_two(&row_key, title, hint.as_deref(), error, input), dimmed)
+            dim(
+                row_two(&row_key, title, hint.as_deref(), error, input),
+                dimmed,
+            )
         }
         FieldControl::Number(edit) => {
             let input = text_field_opt(
@@ -379,7 +424,10 @@ fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed:
                     .disabled(dimmed)
                     .error(error.is_some()),
             );
-            dim(row_two(&row_key, title, hint.as_deref(), error, input), dimmed)
+            dim(
+                row_two(&row_key, title, hint.as_deref(), error, input),
+                dimmed,
+            )
         }
         FieldControl::Bool(on) => {
             let toggle_id = inst_id.clone();
@@ -391,13 +439,18 @@ fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed:
                 *on,
                 dimmed,
                 move |s, _tx| {
-                    if let Some(FieldControl::Bool(value)) = s.draft.field_control_mut(&toggle_id, &toggle_key) {
+                    if let Some(FieldControl::Bool(value)) =
+                        s.draft.field_control_mut(&toggle_id, &toggle_key)
+                    {
                         *value = !*value;
                     }
                     s.edited();
                 },
             );
-            dim(row_two(&row_key, title, hint.as_deref(), error, toggle), dimmed)
+            dim(
+                row_two(&row_key, title, hint.as_deref(), error, toggle),
+                dimmed,
+            )
         }
         FieldControl::Choice(selected) => {
             let options: &[FieldOption] = match &field.spec.kind {
@@ -416,13 +469,18 @@ fn sink_field_row(s: &State, instance: &SinkInstance, field: &SinkField, dimmed:
                 selected,
                 dimmed,
                 move |s, value: &str| {
-                    if let Some(FieldControl::Choice(current)) = s.draft.field_control_mut(&picker_id, &picker_key) {
+                    if let Some(FieldControl::Choice(current)) =
+                        s.draft.field_control_mut(&picker_id, &picker_key)
+                    {
                         *current = value.to_owned();
                     }
                     s.edited();
                 },
             );
-            dim(row_two(&row_key, title, hint.as_deref(), error, picker), dimmed)
+            dim(
+                row_two(&row_key, title, hint.as_deref(), error, picker),
+                dimmed,
+            )
         }
     }
 }
@@ -455,7 +513,11 @@ pub fn chooser_layer(s: &State) -> El {
             .focus_ring(2.0, 1.0, t::amber().alpha(0.5))
             .focus_ring_radius(12.0)
             .on_press(move |s: &mut State, _tx: &mut Tx| s.add_sink(&type_id))
-            .child(text(sink_type.label.clone()).font(t::CHOOSER_TITLE).color(t::ink()));
+            .child(
+                text(sink_type.label.clone())
+                    .font(t::CHOOSER_TITLE)
+                    .color(t::ink()),
+            );
         if !sink_type.description.is_empty() {
             option = option.child(
                 text(sink_type.description.clone())
@@ -534,7 +596,8 @@ fn hotkey_key(label: String) -> El {
 fn hotkey_current(s: &State) -> El {
     let raw = s.draft.hotkey_toggle.text.trim();
     if raw.is_empty() {
-        return el().key("hotkey-disabled")
+        return el()
+            .key("hotkey-disabled")
             .h(30.0)
             .px(11.0)
             .radius(8.0)
@@ -545,7 +608,11 @@ fn hotkey_current(s: &State) -> El {
     }
     match hotkey::parse(raw) {
         Some(accel) => {
-            let mut caps = row().key("hotkey-keycaps").items_center().gap(6.0).flex_wrap();
+            let mut caps = row()
+                .key("hotkey-keycaps")
+                .items_center()
+                .gap(6.0)
+                .flex_wrap();
             for cap in accel.keycaps() {
                 caps = caps.child(hotkey_key(cap));
             }
@@ -577,22 +644,18 @@ fn hotkey_pane(s: &State) -> El {
         s.clear_hotkey()
     });
 
-    let mut content = col()
-        .key("hotkey-controls")
-        .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .key("hotkey-current-row")
-                .w_full()
-                .min_h(34.0)
-                .items_center()
-                .gap(8.0)
-                .child(hotkey_current(s))
-                .child(spacer())
-                .child(record)
-                .child(clear),
-        );
+    let mut content = col().key("hotkey-controls").w_full().gap(10.0).child(
+        row()
+            .key("hotkey-current-row")
+            .w_full()
+            .min_h(34.0)
+            .items_center()
+            .gap(8.0)
+            .child(hotkey_current(s))
+            .child(spacer())
+            .child(record)
+            .child(clear),
+    );
     if capturing {
         content = content.child(
             row()
@@ -606,11 +669,7 @@ fn hotkey_pane(s: &State) -> El {
                         .radius(3.5)
                         .fill(t::amber()),
                 )
-                .child(
-                    text("Press keys…")
-                        .font(t::MODEL_STATUS)
-                        .color(t::ink()),
-                )
+                .child(text("Press keys…").font(t::MODEL_STATUS).color(t::ink()))
                 .child(
                     el().h(24.0)
                         .px(7.0)
@@ -624,19 +683,19 @@ fn hotkey_pane(s: &State) -> El {
         );
         if let Some(hint) = &s.hotkey_capture.hint {
             content = content.child(
-                el().key("hotkey-capture-hint").child(
-                    text(hint.clone())
-                        .font(t::DESC)
-                        .color(t::amber())
-                        .wrap(),
-                ),
+                el().key("hotkey-capture-hint")
+                    .child(text(hint.clone()).font(t::DESC).color(t::amber()).wrap()),
             );
         }
     }
     if let Some(error) = error {
         content = content.child(
-            el().key("hotkey-error")
-                .child(text(error.to_owned()).font(t::ERROR).color(t::error()).wrap()),
+            el().key("hotkey-error").child(
+                text(error.to_owned())
+                    .font(t::ERROR)
+                    .color(t::error())
+                    .wrap(),
+            ),
         );
     }
 
@@ -681,14 +740,11 @@ fn hotkey_pane(s: &State) -> El {
             "Tray",
             None,
             None,
-            row()
-                .key("hotkey-tray-state")
-                .items_center()
-                .child(
-                    text("No shortcut grabbed")
-                        .font(t::MODEL_STATUS)
-                        .color(t::ink_muted()),
-                ),
+            row().key("hotkey-tray-state").items_center().child(
+                text("No shortcut grabbed")
+                    .font(t::MODEL_STATUS)
+                    .color(t::ink_muted()),
+            ),
         )),
         HotkeyStatus::Unavailable(reason) => Some(row_two(
             "row-hotkey-tray",
@@ -717,13 +773,13 @@ fn hotkey_pane(s: &State) -> El {
     };
     let mut sections = vec![shortcut];
     if let Some(row) = status_row {
-        sections.push(section(
-            "hotkey-status-section",
-            "Tray status",
-            vec![row],
-        ));
+        sections.push(section("hotkey-status-section", "Tray status", vec![row]));
     }
-    let mut body = col().key("hotkey-body").w_full().gap(10.0).children(sections);
+    let mut body = col()
+        .key("hotkey-body")
+        .w_full()
+        .gap(10.0)
+        .children(sections);
     body = body.child(
         text("Default is Meta+Alt+N. Ctrl+Alt+N is a common alternative — handy when Meta is taken by the desktop or a key is broken.".to_owned())
             .key("hotkey-default-note")
@@ -849,7 +905,13 @@ fn keep_dir_row(s: &State) -> El {
     let desc = "Kept recordings move here as YYYY-MM-DD_HHMMSS_<id>.wav. A folder on disk, not the runtime temp dir.";
     let dimmed = !enabled && error.is_none();
     dim(
-        row_two("row-keep-dir", "Recordings folder", Some(desc), error, control),
+        row_two(
+            "row-keep-dir",
+            "Recordings folder",
+            Some(desc),
+            error,
+            control,
+        ),
         dimmed,
     )
 }
@@ -1022,33 +1084,31 @@ fn model_status_area(s: &State, selected: &str) -> El {
         .gap(7.0);
     match status {
         ModelStatus::Downloaded => {
-            left = left
-                .child(cached_dot())
-                .child(text("Downloaded").font(t::MODEL_STATUS).color(t::ink_soft()));
+            left = left.child(cached_dot()).child(
+                text("Downloaded")
+                    .font(t::MODEL_STATUS)
+                    .color(t::ink_soft()),
+            );
         }
         ModelStatus::Downloading => {
-            left = left
-                .child(spinner("stt-spinner-selected"))
-                .child(
-                    text(format!("Downloading {selected}…"))
-                        .font(t::MODEL_STATUS)
-                        .color(t::ink())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap(),
-                );
+            left = left.child(spinner("stt-spinner-selected")).child(
+                text(format!("Downloading {selected}…"))
+                    .font(t::MODEL_STATUS)
+                    .color(t::ink())
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            );
         }
         ModelStatus::NotDownloaded if requesting_this => {
-            left = left
-                .child(spinner("stt-spinner-selected"))
-                .child(
-                    text("Starting download…".to_owned())
-                        .font(t::MODEL_STATUS)
-                        .color(t::ink())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .wrap(),
-                );
+            left = left.child(spinner("stt-spinner-selected")).child(
+                text("Starting download…".to_owned())
+                    .font(t::MODEL_STATUS)
+                    .color(t::ink())
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            );
         }
         ModelStatus::NotDownloaded => {
             left = left.child(
@@ -1066,7 +1126,10 @@ fn model_status_area(s: &State, selected: &str) -> El {
             .items_center()
             .gap(10.0)
             .child(left);
-        if matches!(status, ModelStatus::NotDownloaded | ModelStatus::Downloading) {
+        if matches!(
+            status,
+            ModelStatus::NotDownloaded | ModelStatus::Downloading
+        ) {
             // While a download runs the button stays in place but disabled.
             let can = s.stt_can_download(selected);
             line = line.child(small_primary_button(
@@ -1124,14 +1187,22 @@ fn model_status_area(s: &State, selected: &str) -> El {
     // A refused stt.download call, then a failed cache check.
     if let Some(error) = download_error {
         lines.push(
-            el().key("stt-download-error")
-                .child(text(error.to_owned()).font(t::DESC).color(t::error()).wrap()),
+            el().key("stt-download-error").child(
+                text(error.to_owned())
+                    .font(t::DESC)
+                    .color(t::error())
+                    .wrap(),
+            ),
         );
     }
     if let Some(error) = fetch_error {
         lines.push(
-            el().key("stt-fetch-error")
-                .child(text(error.to_owned()).font(t::DESC).color(t::error()).wrap()),
+            el().key("stt-fetch-error").child(
+                text(error.to_owned())
+                    .font(t::DESC)
+                    .color(t::error())
+                    .wrap(),
+            ),
         );
     }
 
@@ -1154,7 +1225,8 @@ fn model_status_area(s: &State, selected: &str) -> El {
     if lines.is_empty() {
         return el().key("stt-status-none").h(0.0);
     }
-    col().key("stt-status")
+    col()
+        .key("stt-status")
         .w_full()
         .gap(6.0)
         .px(11.0)
@@ -1176,7 +1248,10 @@ fn stt(s: &State) -> El {
         .collect();
     if !model_now.is_empty() && !model_choices.iter().any(|choice| choice.id == model_now) {
         let cached = s.stt_cached(&model_now);
-        model_choices.insert(0, Choice::new(model_now.clone(), model_now.clone()).dot(cached));
+        model_choices.insert(
+            0,
+            Choice::new(model_now.clone(), model_now.clone()).dot(cached),
+        );
     }
     let model_picker = pills("stt-models", model_choices, &model_now, false, |s, id| {
         s.draft.stt_model.replace_text(id);
@@ -1409,6 +1484,411 @@ fn preview(s: &State) -> El {
     pane_col("pane-preview", vec![preview_section, outbox_section])
 }
 
+// ---------------------------------------------------------------- Updates
+
+/// The install button's label: Windows starts the installer, Linux only saves the package.
+fn install_button_label() -> &'static str {
+    if cfg!(windows) {
+        "Install update"
+    } else {
+        "Download update"
+    }
+}
+
+/// What the install request is doing while it is in flight.
+fn install_progress_text() -> &'static str {
+    if cfg!(windows) {
+        "Downloading and starting the installer… Pushnote will restart."
+    } else {
+        "Downloading the update package…"
+    }
+}
+
+/// An amber (or red) dot and a headline for a status row.
+fn update_headline(dot: Color, label: String, ink: Color) -> El {
+    row()
+        .key("update-status")
+        .items_center()
+        .gap(7.0)
+        .child(
+            el().key("update-dot")
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(dot)
+                .a11y_hidden(),
+        )
+        .child(text(label).font(t::ROW).color(ink).wrap())
+}
+
+/// An amber dot and a line of text for a finished install step.
+fn install_done_line(key: &'static str, label: String) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .items_center()
+        .gap(7.0)
+        .child(
+            el().key("dot")
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(t::amber())
+                .a11y_hidden(),
+        )
+        .child(
+            text(label)
+                .font(t::MODEL_STATUS)
+                .color(t::ink_soft())
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+/// The "Latest release" row: (headline, description, error) for the current check state.
+fn update_status(s: &State) -> (El, Option<String>, Option<String>) {
+    if s.updates.checking {
+        return (
+            row()
+                .key("update-status")
+                .items_center()
+                .gap(7.0)
+                .child(spinner("update-spin"))
+                .child(text("Checking…").font(t::ROW).color(t::ink()).wrap()),
+            Some("Asking GitHub for the latest release.".into()),
+            None,
+        );
+    }
+    match &s.updates.result {
+        None => (
+            text("Not checked yet")
+                .key("update-status")
+                .font(t::ROW)
+                .color(t::ink_soft())
+                .wrap(),
+            Some("Press Check for updates to ask GitHub for the latest release.".into()),
+            None,
+        ),
+        Some(Ok(info)) => {
+            let current = if info.current.is_empty() {
+                s.current_version()
+            } else {
+                version_label(&info.current)
+            };
+            let mut desc = if info.has_update {
+                format!("You're on {current}.")
+            } else {
+                "That's the latest release on GitHub.".to_owned()
+            };
+            if let Some(at) = checked_at_text(&info.checked_at) {
+                desc.push_str(&format!(" Checked {at}."));
+            }
+            if info.has_update {
+                (
+                    update_headline(
+                        t::amber(),
+                        format!("Update available: {}", version_label(&info.latest)),
+                        t::ink(),
+                    ),
+                    Some(desc),
+                    None,
+                )
+            } else {
+                (
+                    update_headline(
+                        t::amber(),
+                        format!("You're up to date ({current})"),
+                        t::ink(),
+                    ),
+                    Some(desc),
+                    None,
+                )
+            }
+        }
+        Some(Err(error)) => (
+            update_headline(t::error(), "Couldn't check for updates".into(), t::ink()),
+            None,
+            Some(error.clone()),
+        ),
+    }
+}
+
+fn updates(s: &State) -> El {
+    let version = el()
+        .key("current-version")
+        .h(28.0)
+        .px(10.0)
+        .radius(8.0)
+        .center()
+        .fill(t::pill())
+        .border(1.0, t::pill_edge())
+        .child(
+            text(s.current_version())
+                .font(t::INPUT_MONO)
+                .color(t::ink_soft()),
+        );
+    let version_row = row_two(
+        "row-current-version",
+        "Current version",
+        Some("The Pushnote version this daemon is running."),
+        None,
+        version,
+    );
+
+    let (headline, desc, error) = update_status(s);
+    let release_row = row_with(
+        "row-latest-release",
+        headline,
+        desc.as_deref(),
+        error.as_deref(),
+        small_primary_button(
+            "check-updates",
+            "Check for updates",
+            !s.updates.checking && !s.updates.installing,
+            |s: &mut State, _tx: &mut Tx| s.request_update_check(),
+        ),
+    );
+
+    let mut sections = vec![section(
+        "release-section",
+        "Release",
+        vec![version_row, release_row],
+    )];
+    if let Some(install) = install_section(s) {
+        sections.push(install);
+    }
+
+    let auto = switch(
+        "toggle-updates-auto".to_owned(),
+        "Auto-check for updates".to_owned(),
+        s.draft.updates_auto_check,
+        false,
+        |s, _tx| {
+            s.draft.updates_auto_check = !s.draft.updates_auto_check;
+            s.edited();
+        },
+    );
+    sections.push(section(
+        "updates-auto-section",
+        "Automatic checks",
+        vec![row_two(
+            "row-updates-auto",
+            "Auto-check for updates",
+            Some("Checks GitHub Releases on startup and daily. No account or telemetry."),
+            None,
+            auto,
+        )],
+    ));
+
+    pane_col("pane-updates", sections)
+}
+
+/// The Install card, shown while a newer release is available: the install button, the release
+/// page link, and whatever the last install attempt reported.
+fn install_section(s: &State) -> Option<El> {
+    let info = s.update_info().filter(|info| info.has_update)?;
+    let installing = s.updates.installing;
+    let done = matches!(s.updates.install, Some(Ok(_)));
+    let install = primary_button(
+        "install-update",
+        install_button_label(),
+        !installing && !done,
+        |s: &mut State, _tx: &mut Tx| s.request_install(),
+    );
+    let mut actions = row()
+        .key("install-actions")
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(install);
+
+    let url = info.release_url.trim().to_owned();
+    if !url.is_empty() {
+        let target = url.clone();
+        actions = actions.child(ghost_button(
+            "release-page",
+            "Release page",
+            move |s: &mut State, tx: &mut Tx| match tx.open_url(&target) {
+                Ok(()) => s.set_update_link_error(None),
+                Err(err) => {
+                    s.set_update_link_error(Some(format!("Couldn't open the release page: {err}")))
+                }
+            },
+        ));
+    }
+
+    let mut content = col()
+        .key("install-content")
+        .w_full()
+        .gap(8.0)
+        .child(actions);
+    if !url.is_empty() {
+        content = content.child(
+            el().key("release-url").w_full().child(
+                text(url)
+                    .font(t::FOOT_MONO)
+                    .color(t::ink_faint())
+                    .w_full()
+                    .truncate_middle(),
+            ),
+        );
+    }
+    if let Some(error) = &s.updates.link_error {
+        content = content.child(
+            el().key("release-error").w_full().child(
+                text(error.clone())
+                    .font(t::ERROR)
+                    .color(t::error())
+                    .w_full()
+                    .wrap(),
+            ),
+        );
+    }
+    if let Some(status) = install_status(s) {
+        content = content.child(status);
+    }
+
+    let desc = if cfg!(windows) {
+        "Downloads the installer from GitHub Releases and starts it. Pushnote closes and reopens when the installer finishes."
+    } else {
+        "Downloads the update package from GitHub Releases. Nothing changes until you run the install command in a terminal."
+    };
+    Some(section(
+        "install-section",
+        "Install",
+        vec![row_block(
+            "row-install-update",
+            "Install update",
+            Some(desc),
+            content,
+        )],
+    ))
+}
+
+/// The code-ish box under the install button: progress, the downloaded path and install
+/// command (with Copy), or the error.
+fn install_status(s: &State) -> Option<El> {
+    let mut lines: Vec<El> = Vec::new();
+    if s.updates.installing {
+        lines.push(activity_line(
+            "install-progress",
+            install_progress_text().to_owned(),
+            t::ink(),
+        ));
+    } else if let Some(install) = &s.updates.install {
+        match install {
+            Ok(result) => {
+                let version = version_label(&result.version);
+                if result.installing {
+                    let label = if result.version.is_empty() {
+                        "Installer started — Pushnote will restart.".to_owned()
+                    } else {
+                        format!("Starting the installer for {version} — Pushnote will restart.")
+                    };
+                    lines.push(install_done_line("install-started", label));
+                } else if result.downloaded || !result.path.is_empty() || !result.command.is_empty()
+                {
+                    let label = if result.version.is_empty() {
+                        "Downloaded the update.".to_owned()
+                    } else {
+                        format!("Downloaded {version}.")
+                    };
+                    lines.push(install_done_line("install-downloaded", label));
+                    if !result.path.is_empty() {
+                        lines.push(
+                            el().key("install-path").w_full().child(
+                                text(result.path.clone())
+                                    .font(t::FOOT_MONO)
+                                    .color(t::ink_muted())
+                                    .w_full()
+                                    .truncate_middle(),
+                            ),
+                        );
+                    }
+                    if !result.command.is_empty() {
+                        let command = result.command.clone();
+                        let copy_label = if s.updates.copied { "Copied" } else { "Copy" };
+                        lines.push(
+                            el().key("install-command-hint").w_full().child(
+                                text("Run this in a terminal to install it:".to_owned())
+                                    .font(t::DESC)
+                                    .color(t::ink_muted())
+                                    .w_full()
+                                    .wrap(),
+                            ),
+                        );
+                        lines.push(
+                            row()
+                                .key("install-command")
+                                .w_full()
+                                .items_center()
+                                .gap(8.0)
+                                .px(9.0)
+                                .py(5.0)
+                                .radius(8.0)
+                                .fill(t::input_fill())
+                                .border(1.0, t::input_edge())
+                                .child(
+                                    text(command.clone())
+                                        .font(t::INPUT_MONO)
+                                        .color(t::ink_soft())
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .wrap(),
+                                )
+                                .child(ghost_small_button(
+                                    "copy-install-command",
+                                    copy_label,
+                                    move |s: &mut State, tx: &mut Tx| {
+                                        tx.copy(command.clone());
+                                        s.mark_install_copied();
+                                    },
+                                )),
+                        );
+                    }
+                } else {
+                    let label = if result.version.is_empty() {
+                        "The update is ready.".to_owned()
+                    } else {
+                        format!("The update {version} is ready.")
+                    };
+                    lines.push(install_done_line("install-done", label));
+                }
+            }
+            Err(error) => {
+                let lead = if cfg!(windows) {
+                    "Couldn't install the update"
+                } else {
+                    "Couldn't download the update"
+                };
+                lines.push(
+                    el().key("install-error").w_full().child(
+                        text(format!("{lead}: {error}"))
+                            .font(t::ERROR)
+                            .color(t::error())
+                            .w_full()
+                            .wrap(),
+                    ),
+                );
+            }
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    Some(
+        col()
+            .key("install-status")
+            .w_full()
+            .gap(6.0)
+            .px(11.0)
+            .py(9.0)
+            .radius(10.0)
+            .fill(t::pill())
+            .border(1.0, t::pill_edge())
+            .children(lines),
+    )
+}
+
 /// Shorten a long id for a pill label.
 fn short(raw: &str, max_chars: usize) -> String {
     if raw.chars().count() <= max_chars {
@@ -1417,4 +1897,99 @@ fn short(raw: &str, max_chars: usize) -> String {
     let mut out: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{InstallResult, UpdateInfo};
+    use std::sync::mpsc;
+
+    fn update_info(has_update: bool) -> UpdateInfo {
+        UpdateInfo {
+            current: "0.2.2".into(),
+            latest: if has_update { "v0.2.3" } else { "v0.2.2" }.into(),
+            has_update,
+            release_url: "https://github.com/MikeCase/pushnote/releases/tag/v0.2.3".into(),
+            checked_at: "2026-12-23T14:05:07-06:00".into(),
+        }
+    }
+
+    fn updates_state(result: Option<Result<UpdateInfo, String>>) -> State {
+        let (tx, _rx) = mpsc::channel();
+        let mut state = State::new(tx);
+        state.pane = Pane::Updates;
+        state.meta = crate::model::Meta::from_value(&serde_json::json!({"version": "0.2.2"}));
+        state.updates.result = result;
+        state
+    }
+
+    #[test]
+    fn updates_pane_builds_in_every_state() {
+        let mut state = updates_state(None);
+        let _ = pane(&state);
+        state.updates.checking = true;
+        let _ = pane(&state);
+
+        let state = updates_state(Some(Ok(update_info(false))));
+        let _ = pane(&state);
+
+        let mut state = updates_state(Some(Ok(update_info(true))));
+        let _ = pane(&state);
+        state.updates.installing = true;
+        let _ = pane(&state);
+        state.updates.installing = false;
+        state.set_update_link_error(Some(
+            "Couldn't open the release page: not a valid link".into(),
+        ));
+        let _ = pane(&state);
+
+        state.on_install_result(Ok(InstallResult {
+            version: "v0.2.3".into(),
+            installing: false,
+            downloaded: true,
+            path: "/home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+            command: "sudo apt install /home/me/Downloads/Pushnote/pushnote_0.2.3_amd64.deb".into(),
+        }));
+        let _ = pane(&state);
+        state.mark_install_copied();
+        let _ = pane(&state);
+
+        state.on_install_result(Err("download failed: read timed out".into()));
+        let _ = pane(&state);
+
+        state.on_install_result(Ok(InstallResult {
+            version: "v0.2.3".into(),
+            installing: true,
+            downloaded: false,
+            path: String::new(),
+            command: String::new(),
+        }));
+        let _ = pane(&state);
+
+        let state = updates_state(Some(Err("network error: timed out".into())));
+        let _ = pane(&state);
+    }
+
+    #[test]
+    fn install_status_is_absent_until_there_is_something_to_report() {
+        let mut state = updates_state(Some(Ok(update_info(true))));
+        assert!(install_status(&state).is_none(), "no request yet");
+        state.updates.installing = true;
+        assert!(install_status(&state).is_some());
+    }
+
+    #[test]
+    fn install_labels_match_the_platform() {
+        if cfg!(windows) {
+            assert_eq!(install_button_label(), "Install update");
+            assert_eq!(
+                install_progress_text(),
+                "Downloading and starting the installer… Pushnote will restart."
+            );
+        } else {
+            assert_eq!(install_button_label(), "Download update");
+            assert_eq!(install_progress_text(), "Downloading the update package…");
+        }
+    }
 }

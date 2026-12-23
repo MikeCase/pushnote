@@ -12,6 +12,12 @@ use serde_json::{json, Value};
 
 /// How long a single request may take before we call the daemon unresponsive.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// An update check asks GitHub before the daemon answers; a stalled network can take a while
+/// to fail, and the daemon's own GitHub timeout is several seconds.
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// An update install downloads the release asset before it answers (and on Windows starts the
+/// installer), so it can take far longer than an ordinary command.
+const UPDATE_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The daemon's TCP loopback port on Windows when `$PUSHNOTE_IPC_PORT` isn't set.
 #[cfg(any(windows, test))]
@@ -96,6 +102,11 @@ pub fn daemon_addr() -> std::net::SocketAddr {
 
 /// Send one command object to the daemon and return its reply object.
 pub fn request(cmd: &Value) -> Result<Value, String> {
+    request_with_timeout(cmd, TIMEOUT)
+}
+
+/// [`request`] with its own timeout, for commands whose answer waits on the network.
+pub fn request_with_timeout(cmd: &Value, timeout: Duration) -> Result<Value, String> {
     let mut payload = serde_json::to_vec(cmd).map_err(|err| format!("bad command: {err}"))?;
     payload.push(b'\n');
 
@@ -108,8 +119,8 @@ pub fn request(cmd: &Value) -> Result<Value, String> {
             }
             _ => format!("can't reach the daemon at {}: {err}", path.display()),
         })?;
-        let _ = stream.set_read_timeout(Some(TIMEOUT));
-        let _ = stream.set_write_timeout(Some(TIMEOUT));
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
         stream
             .write_all(&payload)
             .map_err(|err| format!("could not write to the daemon: {err}"))?;
@@ -125,8 +136,8 @@ pub fn request(cmd: &Value) -> Result<Value, String> {
             }
             _ => format!("can't reach the daemon at {addr}: {err}"),
         })?;
-        let _ = stream.set_read_timeout(Some(TIMEOUT));
-        let _ = stream.set_write_timeout(Some(TIMEOUT));
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
         stream
             .write_all(&payload)
             .map_err(|err| format!("could not write to the daemon: {err}"))?;
@@ -184,6 +195,16 @@ pub fn stt_download(model: &str) -> Result<Value, String> {
     request(&json!({ "cmd": "stt.download", "model": model }))
 }
 
+/// `{"cmd":"update.check"}` — check GitHub Releases now; the answer waits on the network.
+pub fn update_check() -> Result<Value, String> {
+    request_with_timeout(&json!({ "cmd": "update.check" }), UPDATE_CHECK_TIMEOUT)
+}
+
+/// `{"cmd":"update.install"}` — download (and on Windows start) the pending update.
+pub fn update_install() -> Result<Value, String> {
+    request_with_timeout(&json!({ "cmd": "update.install" }), UPDATE_INSTALL_TIMEOUT)
+}
+
 /// The daemon's `error` field from a failed reply (`{"ok":false,"error":"..."}`), or a generic
 /// message naming the command.
 pub fn reply_error(reply: &Value, fallback: &str) -> String {
@@ -210,5 +231,31 @@ mod tests {
         assert_eq!(parse_port("nope", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
         assert_eq!(parse_port("70000", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
         assert_eq!(parse_port("-1", DEFAULT_IPC_PORT), DEFAULT_IPC_PORT);
+    }
+
+    #[test]
+    fn reply_error_prefers_the_daemons_message_and_falls_back() {
+        assert_eq!(
+            reply_error(
+                &json!({"ok": false, "error": "  rate limited  "}),
+                "fallback"
+            ),
+            "rate limited"
+        );
+        assert_eq!(
+            reply_error(&json!({"ok": false, "error": "   "}), "fallback"),
+            "fallback"
+        );
+        assert_eq!(reply_error(&json!({"ok": false}), "fallback"), "fallback");
+        assert_eq!(
+            reply_error(&json!({"ok": false, "error": 5}), "fallback"),
+            "fallback"
+        );
+    }
+
+    #[test]
+    fn update_requests_use_their_own_network_timeouts() {
+        assert!(UPDATE_CHECK_TIMEOUT > TIMEOUT);
+        assert!(UPDATE_INSTALL_TIMEOUT >= UPDATE_CHECK_TIMEOUT);
     }
 }

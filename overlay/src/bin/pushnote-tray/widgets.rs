@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use rune::tok::motion;
 use rune::{
-    Align, Color, Cursor, Cycle, DotCycle, DotCycleDot, Drag, El, Phase, SelectionStyle, TextEdit,
-    Tx, col, el, row, text, text_input,
+    col, el, row, text, text_input, Align, Color, Cursor, Cycle, DotCycle, DotCycleDot, Drag, El,
+    Phase, SelectionStyle, TextEdit, Tx,
 };
 
 use crate::config_model::{slider_fraction, slider_value_at, snap_to_step};
@@ -77,13 +77,32 @@ pub fn row_two(
     error: Option<&str>,
     control: El,
 ) -> El {
-    let mut left = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(title.into()).font(t::ROW).color(t::ink()));
+    row_with(
+        key,
+        text(title.into()).font(t::ROW).color(t::ink()),
+        desc,
+        error,
+        control,
+    )
+}
+
+/// [`row_two`] with a custom element in place of the plain title (a status dot or spinner, for
+/// example). Same geometry, description and error placement.
+pub fn row_with(
+    key: impl rune::IntoMemoKey,
+    title: El,
+    desc: Option<&str>,
+    error: Option<&str>,
+    control: El,
+) -> El {
+    let mut left = col().grow(1.0).min_w(0.0).gap(2.0).child(title);
     if let Some(desc) = desc {
-        left = left.child(text(desc.to_owned()).font(t::DESC).color(t::ink_muted()).wrap());
+        left = left.child(
+            text(desc.to_owned())
+                .font(t::DESC)
+                .color(t::ink_muted())
+                .wrap(),
+        );
     }
     if let Some(error) = error {
         left = left.child(
@@ -95,7 +114,8 @@ pub fn row_two(
             ),
         );
     }
-    row().key(key)
+    row()
+        .key(key)
         .w_full()
         .min_h(54.0)
         .px(12.0)
@@ -389,9 +409,24 @@ fn field_with(
         .align_y(Align::Center)
         .radius(8.0)
         .w(opts.width)
-        .fill(if opts.error { t::error_fill() } else { t::input_fill() })
-        .border(1.0, if opts.error { t::error_edge() } else { t::input_edge() })
-        .color(if opts.disabled { t::ink_muted() } else { t::ink() })
+        .fill(if opts.error {
+            t::error_fill()
+        } else {
+            t::input_fill()
+        })
+        .border(
+            1.0,
+            if opts.error {
+                t::error_edge()
+            } else {
+                t::input_edge()
+            },
+        )
+        .color(if opts.disabled {
+            t::ink_muted()
+        } else {
+            t::ink()
+        })
         .placeholder(opts.placeholder, t::ink_faint())
         .caret_color(t::amber())
         .selection_style(SelectionStyle::new(t::amber().alpha(0.33)))
@@ -399,7 +434,11 @@ fn field_with(
         .focus_ring_radius(10.0)
         .on_input_change(|s: &mut State, _tx: &mut Tx| s.edited());
     let field = bind(field);
-    if opts.disabled { field.disabled(true) } else { field }
+    if opts.disabled {
+        field.disabled(true)
+    } else {
+        field
+    }
 }
 
 /// The amber primary button (Save). Disabled when there is nothing to save.
@@ -438,12 +477,13 @@ pub fn primary_button(
 /// A small quiet text button for card headers ("Make default", "Remove").
 pub fn ghost_small_button(
     key: impl rune::IntoMemoKey,
-    label: &'static str,
+    label: impl Into<String>,
     press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
+    let label = label.into();
     el().key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .h(26.0)
         .px(10.0)
         .radius(8.0)
@@ -550,8 +590,7 @@ pub fn slider(
         }
     };
 
-    el()
-        .key(key)
+    el().key(key)
         .role("slider")
         .label(label)
         .h(SLIDER_HEIGHT)

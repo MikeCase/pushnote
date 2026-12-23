@@ -199,6 +199,10 @@ pub struct Draft {
     // Hotkey
     /// The toggle accelerator (`""` disables the shortcut).
     pub hotkey_toggle: TextEdit,
+
+    // Updates
+    /// Check GitHub Releases on startup and daily (`updates.auto_check`).
+    pub updates_auto_check: bool,
 }
 
 fn edit(text: impl Into<String>) -> TextEdit {
@@ -227,6 +231,7 @@ impl Default for Draft {
             outbox_poll_seconds: edit(""),
             backoff_s: edit(""),
             hotkey_toggle: edit(hotkey::DEFAULT_ACCELERATOR),
+            updates_auto_check: true,
         }
     }
 }
@@ -297,7 +302,8 @@ impl Draft {
             ),
             keep_audio: bool_at(config, &["audio", "keep_audio"]).unwrap_or(false),
             keep_dir: edit(
-                str_at(config, &["audio", "keep_dir"]).unwrap_or_else(|| DEFAULT_KEEP_DIR.to_owned()),
+                str_at(config, &["audio", "keep_dir"])
+                    .unwrap_or_else(|| DEFAULT_KEEP_DIR.to_owned()),
             ),
             stt_model: edit(
                 str_at(config, &["stt", "model"]).unwrap_or_else(|| "large-v3-turbo".into()),
@@ -321,6 +327,7 @@ impl Draft {
                 str_at(config, &["hotkey", "toggle"])
                     .unwrap_or_else(|| hotkey::DEFAULT_ACCELERATOR.to_owned()),
             ),
+            updates_auto_check: bool_at(config, &["updates", "auto_check"]).unwrap_or(true),
         }
     }
 
@@ -364,6 +371,7 @@ impl Draft {
             self.outbox_poll_seconds.text.clone(),
             self.backoff_s.text.clone(),
             self.hotkey_toggle.text.clone(),
+            u8::from(self.updates_auto_check).to_string(),
         ]);
         out
     }
@@ -608,6 +616,11 @@ impl Draft {
             )),
         }
         root.insert("outbox".into(), Value::Object(outbox));
+
+        // --- updates (other keys under [updates] survive)
+        let mut updates = section_object(&root, "updates");
+        updates.insert("auto_check".into(), json!(self.updates_auto_check));
+        root.insert("updates".into(), Value::Object(updates));
 
         // --- notes apps: `sink` (the default) and `sinks` (one object per instance)
         let default_id = self.sink.trim().to_owned();
@@ -1128,6 +1141,7 @@ mod tests {
             "preview": {"mode": "overlay", "timeout_s": 30.0, "overlay_bin": ""},
             "hotkey": {"toggle": "Ctrl+Alt+N"},
             "outbox": {"poll_seconds": 2.0, "backoff_s": [5, 15, 60, 300, 900, 3600]},
+            "updates": {"auto_check": true},
             "sinks": {
                 "notecraft": {"type": "notecraft", "label": "Notecraft", "enabled": true, "notebook": "Pushnote", "section": "Daily", "notebooks": "", "page_format": "cmgfm"},
                 "anchor": {"type": "anchor", "label": "Anchor", "enabled": true, "base_url": "http://localhost:3240", "token_file": "~/.config/pushnote/anchor.token", "tag": "voice", "timeout_s": 10.0},
@@ -1199,6 +1213,7 @@ mod tests {
         draft.stt_device = "cpu".into();
         draft.stt_language.replace_text("pt-BR");
         draft.hotkey_toggle.replace_text("  Ctrl+Shift+Space  ");
+        draft.updates_auto_check = false;
         let built = draft.build_config(&config).expect("valid");
         assert_eq!(built["sink"], "markdown");
         assert_eq!(built["sinks"]["markdown"]["enabled"], true);
@@ -1223,6 +1238,7 @@ mod tests {
         assert_eq!(built["stt"]["device"], "cpu");
         assert_eq!(built["stt"]["language"], "pt-BR");
         assert_eq!(built["hotkey"]["toggle"], "Ctrl+Shift+Space");
+        assert_eq!(built["updates"]["auto_check"], false);
         assert_eq!(
             built["future_section"],
             json!({"kept": true}),
@@ -1589,6 +1605,11 @@ mod tests {
             built["hotkey"]["toggle"], "Meta+Alt+N",
             "a config from before the hotkey section gets the default shortcut"
         );
+        assert_eq!(
+            built["updates"],
+            json!({"auto_check": true}),
+            "a config from before the updates section defaults auto-check on"
+        );
     }
 
     #[test]
@@ -1619,6 +1640,9 @@ mod tests {
         let mut draft = Draft::from_config(&config, &meta);
         draft.hotkey_toggle.replace_text("Shift+F9");
         assert_ne!(before, draft.snapshot(), "recording a shortcut is an edit");
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.updates_auto_check = false;
+        assert_ne!(before, draft.snapshot(), "toggling auto-check is an edit");
     }
 
     #[test]
@@ -1629,7 +1653,10 @@ mod tests {
         assert_eq!(speech_threshold_slider_value("350"), 350);
         assert_eq!(speech_threshold_slider_value("9999"), SPEECH_THRESHOLD_MAX);
         assert_eq!(speech_threshold_slider_value("-5"), SPEECH_THRESHOLD_MIN);
-        assert_eq!(speech_threshold_slider_value("soon"), SPEECH_THRESHOLD_DEFAULT);
+        assert_eq!(
+            speech_threshold_slider_value("soon"),
+            SPEECH_THRESHOLD_DEFAULT
+        );
 
         assert_eq!(snap_to_step(354, 0, 2000, 10), 350);
         assert_eq!(snap_to_step(355, 0, 2000, 10), 360);
@@ -1743,8 +1770,10 @@ mod tests {
         draft.keep_dir.replace_text("   ");
         let errors = errors_of(&draft, &config);
         assert!(
-            errors.iter().any(|(problem, message)| *problem == Problem::Fixed(Field::KeepDir)
-                && message == "Recordings folder is required."),
+            errors.iter().any(
+                |(problem, message)| *problem == Problem::Fixed(Field::KeepDir)
+                    && message == "Recordings folder is required."
+            ),
             "{errors:?}"
         );
 
@@ -1790,7 +1819,10 @@ mod tests {
         let mut draft = Draft::from_config(&extra, &meta);
         draft.hotkey_toggle.replace_text("   ");
         let built = draft.build_config(&extra).expect("valid");
-        assert_eq!(built["hotkey"], json!({"toggle": "", "future_key": "keep me"}));
+        assert_eq!(
+            built["hotkey"],
+            json!({"toggle": "", "future_key": "keep me"})
+        );
 
         // Invalid shortcuts never reach the daemon and name the field inline.
         let mut draft = Draft::from_config(&config, &meta);
@@ -1798,13 +1830,58 @@ mod tests {
             draft.hotkey_toggle.replace_text(bad);
             let errors = errors_of(&draft, &config);
             assert!(
-                errors.iter().any(|(problem, message)| *problem == Problem::Fixed(Field::Hotkey)
-                    && message == hotkey::HOTKEY_HINT),
+                errors.iter().any(
+                    |(problem, message)| *problem == Problem::Fixed(Field::Hotkey)
+                        && message == hotkey::HOTKEY_HINT
+                ),
                 "{bad}: {errors:?}"
             );
         }
         draft.hotkey_toggle.replace_text("Alt+/");
         assert!(draft.build_config(&config).is_ok());
+    }
+
+    #[test]
+    fn updates_auto_check_round_trips_defaults_and_preserves_extra_keys() {
+        let meta = sample_meta();
+        let config = sample_config();
+        let draft = Draft::from_config(&config, &meta);
+        assert!(draft.updates_auto_check);
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["updates"], json!({"auto_check": true}));
+
+        // Toggling it off lands in `updates.auto_check`.
+        let mut draft = Draft::from_config(&config, &meta);
+        draft.updates_auto_check = false;
+        let built = draft.build_config(&config).expect("valid");
+        assert_eq!(built["updates"], json!({"auto_check": false}));
+
+        // Other keys under [updates] survive, like every other section.
+        let mut extra = sample_config();
+        extra["updates"]["future_key"] = json!("keep me");
+        let mut draft = Draft::from_config(&extra, &meta);
+        assert!(draft.updates_auto_check);
+        draft.updates_auto_check = false;
+        let built = draft.build_config(&extra).expect("valid");
+        assert_eq!(
+            built["updates"],
+            json!({"auto_check": false, "future_key": "keep me"})
+        );
+
+        // An older config without [updates] defaults on and saves the section.
+        let mut old = sample_config();
+        old.as_object_mut().unwrap().remove("updates");
+        let draft = Draft::from_config(&old, &meta);
+        assert!(draft.updates_auto_check);
+        let built = draft.build_config(&old).expect("valid");
+        assert_eq!(built["updates"], json!({"auto_check": true}));
+
+        // A non-boolean value falls back to the default instead of erroring.
+        let mut odd = sample_config();
+        odd["updates"]["auto_check"] = json!("yes");
+        assert!(Draft::from_config(&odd, &meta).updates_auto_check);
+        odd["updates"]["auto_check"] = json!(false);
+        assert!(!Draft::from_config(&odd, &meta).updates_auto_check);
     }
 
     #[test]
