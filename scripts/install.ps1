@@ -110,6 +110,64 @@ function Trim-TrailingBackslash {
     return $p
 }
 
+function Get-IpcPort {
+    $port = 3946
+    $raw = [Environment]::GetEnvironmentVariable('PUSHNOTE_IPC_PORT')
+    if ($raw) {
+        $parsed = 0
+        if ([int]::TryParse(([string]$raw).Trim(), [ref]$parsed)) {
+            if ($parsed -gt 0 -and $parsed -lt 65536) { $port = $parsed }
+        }
+    }
+    return $port
+}
+
+function Get-JsonField {
+    param($Object, [string]$Name)
+    if ($null -eq $Object) { return $null }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+function Invoke-DaemonConfigGet {
+    # One best-effort JSON-lines IPC request to the Windows daemon over TCP
+    # loopback; returns the parsed response object or $null.
+    param([int]$Port = 3946, [int]$TimeoutMs = 800)
+    $client = $null
+    try {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $iar = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $null }
+        $client.EndConnect($iar)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = $TimeoutMs
+        $stream.WriteTimeout = $TimeoutMs
+        $req = [Text.Encoding]::UTF8.GetBytes("{`"cmd`":`"config.get`"}`n")
+        $stream.Write($req, 0, $req.Length)
+        $buf = New-Object byte[] 8192
+        $sb = New-Object System.Text.StringBuilder
+        while ($true) {
+            $n = 0
+            try { $n = $stream.Read($buf, 0, $buf.Length) } catch { break }
+            if ($n -le 0) { break }
+            [void]$sb.Append([Text.Encoding]::UTF8.GetString($buf, 0, $n))
+            if ($sb.ToString().IndexOf("`n") -ge 0) { break }
+        }
+        $text = $sb.ToString()
+        if (-not $text.Trim()) { return $null }
+        $line = @($text -split "`n")[0].Trim()
+        if (-not $line) { return $null }
+        return ($line | ConvertFrom-Json)
+    } catch {
+        return $null
+    } finally {
+        if ($null -ne $client) {
+            try { $client.Close() } catch { }
+        }
+    }
+}
+
 function Show-Usage {
     Write-Host @'
 Usage: install.ps1 [options]
@@ -179,12 +237,52 @@ function Test-Checksums {
     }
 }
 
+function Get-WheelVersion {
+    # pushnote-<version>[-<build>]-<python>-<abi>-<platform>.whl -> <version>
+    param([string]$Path)
+    $name = Split-Path -Leaf ([string]$Path)
+    if ($name -match '^pushnote-([^-]+)-(?:[^-]+-)?[^-]+-[^-]+-[^-]+\.whl$') {
+        return $Matches[1]
+    }
+    return ''
+}
+
+function Get-ProjectVersion {
+    # Read the [project] version from a checkout's pyproject.toml.
+    param([string]$Root)
+    $file = Join-Path $Root 'pyproject.toml'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return '' }
+    try {
+        foreach ($line in @(Get-Content -LiteralPath $file)) {
+            if ([string]$line -match '^\s*version\s*=\s*"([^"]+)"') {
+                return $Matches[1].Trim()
+            }
+        }
+    } catch {
+        return ''
+    }
+    return ''
+}
+
 function Find-Wheel {
-    param([string]$Dir)
+    param(
+        [string]$Dir,
+        [string]$ExpectedVersion = ''
+    )
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
     $wheels = @(Get-ChildItem -LiteralPath $Dir -Filter 'pushnote-*.whl' -File |
         Sort-Object LastWriteTime -Descending)
     if ($wheels.Count -eq 0) { return '' }
+    if ($ExpectedVersion) {
+        # Never reuse a wheel left over from a different version: a stale
+        # dist\pushnote-<old>-*.whl must not be installed over this checkout.
+        foreach ($w in $wheels) {
+            if ((Get-WheelVersion -Path $w.FullName) -ieq $ExpectedVersion) {
+                return $w.FullName
+            }
+        }
+        return ''
+    }
     return $wheels[0].FullName
 }
 
@@ -258,14 +356,40 @@ function Expand-ReleaseArchive {
         Fail "could not extract ${Label}: $($_.Exception.Message)"
     }
     $sums = Join-Path $dest 'SHA256SUMS'
-    if (Test-Path -LiteralPath $sums -PathType Leaf) {
+    $hasSums = Test-Path -LiteralPath $sums -PathType Leaf
+    if ($hasSums) {
         Say "verifying SHA256SUMS"
         Test-Checksums -Root $dest -SumsPath $sums
     } else {
         Write-Host 'note: SHA256SUMS not present in archive; skipping checksum check'
     }
-    $wheel = Find-Wheel -Dir $dest
-    if (-not $wheel) { Fail 'no pushnote-*.whl found in archive' }
+    # Use the exact wheel named in SHA256SUMS when present (a release zip
+    # carries one pushnote-<version>-*.whl); otherwise accept the only one.
+    $archivedWheels = @(Get-ChildItem -LiteralPath $dest -Filter 'pushnote-*.whl' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending)
+    if ($archivedWheels.Count -eq 0) { Fail 'no pushnote-*.whl found in archive' }
+    $wheel = ''
+    if ($hasSums) {
+        foreach ($line in @(Get-Content -LiteralPath $sums)) {
+            $text = ([string]$line).Trim()
+            if (-not $text -or $text.StartsWith('#')) { continue }
+            if ($text -match '^[0-9A-Fa-f]{64}\s+\*?(pushnote-[^\\/]+\.whl)$') {
+                $listed = $Matches[1].Trim()
+                foreach ($w in $archivedWheels) {
+                    if ($w.Name -ieq $listed) { $wheel = $w.FullName; break }
+                }
+                if ($wheel) { break }
+            }
+        }
+    }
+    if (-not $wheel) {
+        if ($archivedWheels.Count -eq 1) {
+            $wheel = $archivedWheels[0].FullName
+        } else {
+            $names = ($archivedWheels | ForEach-Object { $_.Name }) -join ', '
+            Fail "multiple pushnote-*.whl files in archive and none matched SHA256SUMS: $names"
+        }
+    }
     $overlay = Join-Path $dest 'bin\pushnote-overlay.exe'
     $tray = Join-Path $dest 'bin\pushnote-tray.exe'
     if (-not (Test-Path -LiteralPath $overlay -PathType Leaf)) {
@@ -354,30 +478,95 @@ function Stop-InstallProcesses {
             $procs = @()
         }
     }
-    $targets = @()
+    $byPid = @{}
+    $children = @{}
     foreach ($p in $procs) {
         if ($null -eq $p) { continue }
-        $exe = ''
-        try { $exe = [string]$p.ExecutablePath } catch { $exe = '' }
-        if (-not $exe) { continue }
-        if (-not $exe.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $procId = 0
+        try { $procId = [int]$p.ProcessId } catch { $procId = 0 }
+        if ($procId -le 0) { continue }
+        $byPid[$procId] = $p
+        $ppid = 0
+        try { $ppid = [int]$p.ParentProcessId } catch { $ppid = 0 }
+        if ($ppid -gt 0) {
+            if (-not $children.ContainsKey($ppid)) { $children[$ppid] = @() }
+            $children[$ppid] = @($children[$ppid]) + $procId
+        }
+    }
+
+    $matched = @{}
+    foreach ($procId in @($byPid.Keys)) {
+        $p = $byPid[$procId]
         $name = ''
         try { $name = [string]$p.Name } catch { $name = '' }
         if (-not $name) { continue }
         $lname = $name.ToLowerInvariant()
-        $procId = 0
-        try { $procId = [int]$p.ProcessId } catch { $procId = 0 }
-        if ($procId -le 0) { continue }
-        if ($lname -eq 'pushnote-tray.exe' -or $lname -eq 'pushnote-overlay.exe' -or $lname -eq 'pushnote.exe') {
-            $targets += $procId
-        } elseif ($lname -eq 'python.exe' -or $lname -eq 'pythonw.exe') {
-            $cmd = ''
-            try { $cmd = [string]$p.CommandLine } catch { $cmd = '' }
-            if ($cmd -match 'pushnote') { $targets += $procId }
+        $exe = ''
+        try { $exe = [string]$p.ExecutablePath } catch { $exe = '' }
+        $cmd = ''
+        try { $cmd = [string]$p.CommandLine } catch { $cmd = '' }
+        $exeNorm = ''
+        if ($exe) { $exeNorm = $exe.Replace('/', '\') }
+        $cmdNorm = ''
+        if ($cmd) { $cmdNorm = $cmd.Replace('/', '\') }
+        $exeInInstall = ($exeNorm -and $exeNorm.StartsWith($full, [StringComparison]::OrdinalIgnoreCase))
+        $cmdRefsInstall = ($cmdNorm -and ($cmdNorm.IndexOf($full, [StringComparison]::OrdinalIgnoreCase) -ge 0))
+        $isPushnoteExe = ($lname -eq 'pushnote-tray.exe' -or $lname -eq 'pushnote-overlay.exe' -or $lname -eq 'pushnote.exe')
+        $isPython = ($lname -match '^pythonw?(?:[0-9.]+)?\.exe$')
+        $isPyLauncher = ($lname -match '^pyw?(?:[0-9.]+)?\.exe$')
+        if ($isPushnoteExe) {
+            if ($exeInInstall -or $cmdRefsInstall) { $matched[$procId] = $true }
+        } elseif ($isPython) {
+            # On Windows the venv's pythonw.exe is a launcher: its
+            # ExecutablePath is the base uv/python interpreter outside
+            # InstallDir. Match both the installed venv python and any
+            # python whose command line points into InstallDir.
+            if ($exeInInstall) {
+                $matched[$procId] = $true
+            } elseif ($cmdRefsInstall -and ($cmd -match '(?i)pushnote')) {
+                $matched[$procId] = $true
+            }
+        } elseif ($isPyLauncher -and $cmdRefsInstall -and ($cmd -match '(?i)pushnote')) {
+            $matched[$procId] = $true
         }
     }
+
+    # Follow children of matched processes: a venv pythonw.exe launcher
+    # spawns the real base pythonw.exe, whose ExecutablePath and CommandLine
+    # name only the base interpreter (no InstallDir). Include that child so
+    # the daemon actually stops, while leaving a separate checkout's daemon
+    # (whose launcher is under another path) alone.
+    $queue = @($matched.Keys)
+    $qi = 0
+    while ($qi -lt $queue.Count) {
+        $cur = $queue[$qi]
+        $qi++
+        if (-not $children.ContainsKey($cur)) { continue }
+        foreach ($childId in @($children[$cur])) {
+            if ($matched.ContainsKey($childId)) { continue }
+            $cp = $byPid[$childId]
+            if ($null -eq $cp) { continue }
+            $cname = ''
+            try { $cname = ([string]$cp.Name).ToLowerInvariant() } catch { $cname = '' }
+            if ($cname -notmatch '^(?:pythonw?|pyw?|pushnote|pushnote-tray|pushnote-overlay)(?:[0-9.]+)?\.exe$') {
+                continue
+            }
+            $ccexe = ''
+            try { $ccexe = [string]$cp.ExecutablePath } catch { $ccexe = '' }
+            $ccmd = ''
+            try { $ccmd = [string]$cp.CommandLine } catch { $ccmd = '' }
+            $cExeInInstall = ($ccexe -and $ccexe.Replace('/', '\').StartsWith($full, [StringComparison]::OrdinalIgnoreCase))
+            $cCmdPushnote = ($ccmd -match '(?i)-m\s+pushnote\b') -or ($ccmd -match '(?i)pushnote')
+            if ($cExeInInstall -or $cCmdPushnote) {
+                $matched[$childId] = $true
+                $queue += $childId
+            }
+        }
+    }
+
+    $targets = @($matched.Keys | Sort-Object)
     if ($targets.Count -eq 0) { return }
-    Say "stopping running Pushnote processes for $Root"
+    Say ("stopping running Pushnote processes for {0} (PID {1})" -f $Root, ($targets -join ', '))
     foreach ($procId in $targets) {
         Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
     }
@@ -639,9 +828,29 @@ try {
             Fail "no checkout found to take the wheel from; pass -FromArchive or run scripts\install.ps1 from the repository"
         }
         $distDir = Join-Path $RepoRoot 'dist'
-        $WheelPath = Find-Wheel -Dir $distDir
+        $expectedVersion = Get-ProjectVersion -Root $RepoRoot
+        if ($expectedVersion) {
+            # Only reuse a wheel built for the checkout's version. A stale
+            # dist\pushnote-<old>-*.whl (from an earlier version) must not be
+            # installed over the current source; rebuild instead.
+            $WheelPath = Find-Wheel -Dir $distDir -ExpectedVersion $expectedVersion
+            if (-not $WheelPath) {
+                foreach ($w in @(Get-ChildItem -LiteralPath $distDir -Filter 'pushnote-*.whl' -File -ErrorAction SilentlyContinue)) {
+                    if ((Get-WheelVersion -Path $w.FullName) -ine $expectedVersion) {
+                        Write-Host ("note: ignoring stale wheel {0} (checkout is version {1})" -f $w.Name, $expectedVersion)
+                    }
+                }
+            }
+        } else {
+            Write-Host 'warning: could not read version from pyproject.toml; using any pushnote wheel in dist'
+            $WheelPath = Find-Wheel -Dir $distDir
+        }
         if (-not $WheelPath) {
-            Say 'building Python wheel'
+            if ($expectedVersion) {
+                Say "building Python wheel for version $expectedVersion"
+            } else {
+                Say 'building Python wheel'
+            }
             Push-Location $RepoRoot
             try {
                 if ($Uv) {
@@ -655,9 +864,20 @@ try {
             } finally {
                 Pop-Location
             }
-            $WheelPath = Find-Wheel -Dir $distDir
+            if ($expectedVersion) {
+                $WheelPath = Find-Wheel -Dir $distDir -ExpectedVersion $expectedVersion
+            } else {
+                $WheelPath = Find-Wheel -Dir $distDir
+            }
         }
-        if (-not $WheelPath) { Fail 'could not find or build a pushnote-*.whl' }
+        if (-not $WheelPath) {
+            if ($expectedVersion) {
+                $found = @(Get-ChildItem -LiteralPath $distDir -Filter 'pushnote-*.whl' -File -ErrorAction SilentlyContinue |
+                    ForEach-Object { $_.Name }) -join ', '
+                Fail "could not find or build pushnote-$expectedVersion-*.whl in ${distDir} (found: $found)"
+            }
+            Fail 'could not find or build a pushnote-*.whl'
+        }
     } else {
         $repo = [Environment]::GetEnvironmentVariable('PUSHNOTE_REPO')
         if (-not $repo) { $repo = $Script:DefaultRepo }
@@ -825,9 +1045,64 @@ try {
 
     if (-not $NoStart) {
         Say 'starting Pushnote daemon and tray'
-        Start-Process -FilePath $DaemonPython -ArgumentList @('-m', 'pushnote', 'daemon') -WorkingDirectory $LocalDataDir
+        $daemonProc = $null
+        try {
+            $daemonProc = Start-Process -FilePath $DaemonPython -ArgumentList @('-m', 'pushnote', 'daemon') -WorkingDirectory $LocalDataDir -PassThru
+        } catch {
+            Fail ("could not start Pushnote daemon: " + $_.Exception.Message)
+        }
         if (Test-Path -LiteralPath $TrayDest -PathType Leaf) {
             Start-Process -FilePath $TrayDest -WorkingDirectory $LocalDataDir
+        }
+
+        # Verify the daemon we just started actually came up and is the
+        # installed version (a surviving old daemon may still hold the port).
+        $ipcPort = Get-IpcPort
+        $daemonVersion = Get-WheelVersion -Path $WheelPath
+        $deadline = (Get-Date).AddSeconds(8)
+        $ready = $false
+        $lastState = "daemon IPC not reachable on tcp 127.0.0.1:$ipcPort"
+        while ((Get-Date) -lt $deadline) {
+            if ($null -ne $daemonProc) {
+                try {
+                    if ($daemonProc.HasExited) {
+                        $lastState = 'daemon process exited during startup'
+                        break
+                    }
+                } catch { }
+            }
+            $resp = Invoke-DaemonConfigGet -Port $ipcPort
+            if ($null -ne $resp) {
+                $okField = Get-JsonField -Object $resp -Name 'ok'
+                $versionField = ''
+                $meta = Get-JsonField -Object $resp -Name 'meta'
+                if ($null -ne $meta) {
+                    $v = Get-JsonField -Object $meta -Name 'version'
+                    if ($null -ne $v) { $versionField = [string]$v }
+                }
+                if ($okField -eq $true) {
+                    if (-not $daemonVersion) {
+                        $ready = $true
+                        break
+                    } elseif ($versionField -eq $daemonVersion) {
+                        $ready = $true
+                        break
+                    } else {
+                        $shown = $versionField
+                        if (-not $shown) { $shown = '(unknown)' }
+                        $lastState = "daemon answered as version $shown, expected $daemonVersion"
+                    }
+                } else {
+                    $lastState = 'daemon returned an error to config.get'
+                }
+            } else {
+                $lastState = "daemon IPC not reachable on tcp 127.0.0.1:$ipcPort"
+            }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $ready) {
+            $logPath = Join-Path $StateDir 'pushnote.log'
+            Fail ("Pushnote daemon did not come up: {0}. A stale daemon may still be holding tcp 127.0.0.1:{1}; check {2}" -f $lastState, $ipcPort, $logPath)
         }
     }
 
