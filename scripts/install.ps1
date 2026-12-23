@@ -382,13 +382,20 @@ function Stop-InstallProcesses {
         Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
     }
     $deadline = (Get-Date).AddSeconds(5)
+    $alive = @()
     while ((Get-Date) -lt $deadline) {
-        $alive = 0
-        foreach ($procId in $targets) {
-            if (Get-Process -Id $procId -ErrorAction SilentlyContinue) { $alive++ }
-        }
-        if ($alive -eq 0) { break }
+        $alive = @($targets | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        if ($alive.Count -eq 0) { break }
         Start-Sleep -Milliseconds 200
+    }
+    if ($alive.Count -gt 0) {
+        Fail ("Pushnote is still running (PID {0}) and could not be stopped; it may have been started as administrator. Quit it from Task Manager or run this installer as administrator, then try again." -f ($alive -join ', '))
+    }
+    # Elevated processes can hide their ExecutablePath from a non-elevated query; catch them too.
+    $left = @(Get-Process -Name 'pushnote-tray', 'pushnote-overlay' -ErrorAction SilentlyContinue)
+    if ($left.Count -gt 0) {
+        $ids = ($left | ForEach-Object { [string]$_.Id }) -join ', '
+        Fail ("Pushnote is still running (PID {0}); it may have been started as administrator. Quit it from Task Manager or run this installer as administrator, then try again." -f $ids)
     }
 }
 
@@ -685,8 +692,12 @@ try {
 
     Say "installing into $InstallDir"
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-    Copy-Item -LiteralPath $OverlayExe -Destination $OverlayDest -Force
-    Copy-Item -LiteralPath $TrayExe -Destination $TrayDest -Force
+    try {
+        Copy-Item -LiteralPath $OverlayExe -Destination $OverlayDest -Force
+        Copy-Item -LiteralPath $TrayExe -Destination $TrayDest -Force
+    } catch {
+        Fail ("could not replace the Pushnote binaries in {0}: {1}. Close any running Pushnote tray/overlay (or run this installer as administrator) and try again." -f $BinDir, $_.Exception.Message)
+    }
 
     if (-not (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
         if (Test-Path -LiteralPath $VenvDir) {
