@@ -379,7 +379,12 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
   daemon-spawned preview overlay otherwise cannot take the foreground through Rune's
   `request_keys`. Windows revokes the grant on the next user input, so a keystroke or click
   elsewhere between the hotkey press and the overlay showing (for example during a manual stop)
-  leaves the card without keyboard focus until clicked.
+  can leave the card without keyboard focus. The overlay has its own Win32 fallback for that
+  case: it retries forcing itself to the foreground every 70 ms
+  (`AllowSetForegroundWindow` + `SetForegroundWindow`, then `AttachThreadInput` to the
+  foreground thread + `BringWindowToTop`/`SetForegroundWindow`/`SetFocus`) and stops as soon
+  as it owns the foreground or after about 0.8 s, so it stops retrying rather than fight a
+  click elsewhere. Setting `PUSHNOTE_FOCUS_LOG=<path>` appends one line per attempt.
 - The global shortcut is grabbed with X11 `XGrabKey` on Linux (needs an X11 display; on Wayland
   without Xwayland it logs `hotkey unavailable: no X11 display` and the tray keeps working) and
   with `RegisterHotKey` on Windows. A combination another client already owns — KDE's custom

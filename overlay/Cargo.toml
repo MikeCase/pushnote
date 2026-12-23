@@ -13,11 +13,12 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [target.'cfg(unix)'.dependencies]
 x11rb = { version = "0.13.2", default-features = false }
 
-# The tray's global hotkey on Windows (RegisterHotKey/UnregisterHotKey). Same version Rune
-# already pulls in; only the few modules the listener needs.
+# The tray's global hotkey and the overlay's foreground fallback on Windows. Same version Rune
+# already pulls in; only the few modules those need.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

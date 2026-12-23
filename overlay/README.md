@@ -155,7 +155,15 @@ up there with a short `timeout_s` (around 0.1 s). In the real window it fires on
   its `WM_HOTKEY` handler on every hotkey press, so the daemon-spawned overlay normally takes
   focus via Rune's `request_keys`. Windows revokes that grant on the next user input, so a
   keystroke or click elsewhere between the hotkey press and the overlay showing (for example
-  during a manual stop) makes the card appear without keyboard focus until clicked.
+  during a manual stop) can leave the card without keyboard focus. The overlay also runs its
+  own Win32 fallback (`win_focus` in `src/main.rs`): each frame it finds its own visible
+  top-level window and tries `AllowSetForegroundWindow` + `SetForegroundWindow`, then, if
+  refused, attaches to the current foreground thread (`AttachThreadInput`) and calls
+  `BringWindowToTop` + `SetForegroundWindow` + `SetFocus`. It retries every 70 ms and stops as
+  soon as the card owns the foreground, or after about 0.8 s (12 attempts) so it never fights a
+  click elsewhere once the card is up. `PUSHNOTE_FOCUS_LOG=<path>` appends one line per attempt
+  (hwnd, foreground before/after, whether attaching succeeded) for diagnosis; the headless
+  tooling CLI skips the fallback.
 - On X11 Rune may log `transparency unavailable ... drawing it opaque` to stderr on startup;
   on the target desktop (KWin, compositing on) the card still renders with rounded corners and
   a drop shadow, as verified in a live session.
