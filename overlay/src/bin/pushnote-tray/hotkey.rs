@@ -1,27 +1,37 @@
-//! The tray's global shortcut: an X11 `XGrabKey` listener for the toggle accelerator.
+//! The tray's global shortcut: a native grab of the toggle accelerator.
+//!
+//! Linux/X11 uses an `XGrabKey` listener (`x11rb`); Windows uses `RegisterHotKey` on a thread
+//! with its own message queue (a `PeekMessageW` loop). Both run on a dedicated thread that
+//! installs and removes grabs when the worker sends a new accelerator, and reports the grab
+//! state back as [`HotkeyStatus`] jobs. A press sends [`Job::Toggle`] to the worker (which talks
+//! to the daemon), so the shortcut loop never waits on a socket. With no X11 display the Linux
+//! thread logs and reports "no X11 display".
 //!
 //! The accelerator grammar matches the daemon's `parse_accelerator` in `src/pushnote/config.py`:
 //! `+`-separated modifiers (Ctrl/Control, Alt, Shift, Meta/Super/Win; duplicates collapse) followed
 //! by one key token (a single printable character, Space, Enter/Return, Tab, Esc/Escape,
 //! Backspace, Delete, Insert, Home, End, PageUp, PageDown, Up, Down, Left, Right, F1–F24). At
 //! least one modifier is required; an empty string disables the shortcut.
-//!
-//! The X11 work runs on its own thread: it owns the connection, installs and removes grabs when the
-//! worker sends a new accelerator, and reports the grab state back as [`HotkeyStatus`] jobs. A
-//! press sends [`Job::Toggle`] to the worker (which talks to the daemon), so the X event loop never
-//! waits on a socket. Linux/X11 only; with no display the thread logs and reports "no X11 display".
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(unix)]
+use std::time::Instant;
+
+#[cfg(unix)]
 use x11rb::connection::Connection;
+#[cfg(unix)]
 use x11rb::errors::ReplyError;
+#[cfg(unix)]
 use x11rb::protocol::xproto::{
     ConnectionExt, GrabMode, Keycode, Keysym, ModMask, Window,
 };
+#[cfg(unix)]
 use x11rb::protocol::{ErrorKind, Event};
+#[cfg(unix)]
 use x11rb::rust_connection::RustConnection;
 
 use crate::model::HotkeyStatus;
@@ -36,14 +46,18 @@ pub const NEEDS_MODIFIER_HINT: &str = "Include Ctrl, Alt, Shift or Meta.";
 
 /// The `Lock` and `Mod2` (usually NumLock) masks, grabbed alongside the requested modifiers so
 /// Caps Lock or Num Lock being on doesn't break the shortcut.
+#[cfg(unix)]
 const LOCK_MASK: u8 = 1 << 1;
+#[cfg(unix)]
 const MOD2_MASK: u8 = 1 << 4;
+#[cfg(unix)]
 const LOCK_VARIANTS: [u8; 4] = [0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK];
 
 /// How long after a release a matching press still counts as X11 auto-repeat (X sends
 /// Release+Press pairs while a key is held).
+#[cfg(any(unix, test))]
 const REPEAT_HOLD_MS: u64 = 60;
-/// How often the X thread drains commands and X events.
+/// How often the shortcut thread drains commands and key events.
 const POLL_EVERY: Duration = Duration::from_millis(10);
 
 // ---------------------------------------------------------------- accelerator grammar
@@ -175,6 +189,7 @@ pub fn format(mods: Mods, key: &str) -> Option<String> {
     Some(Accelerator { mods, key }.display())
 }
 
+
 impl Accelerator {
     /// Canonical text, in the order the UI and the recorded shortcuts use:
     /// Ctrl, Meta, Alt, Shift, then the key (`Meta+Alt+N`, `Ctrl+Shift+Space`).
@@ -215,6 +230,10 @@ impl Accelerator {
         parts
     }
 
+}
+
+#[cfg(unix)]
+impl Accelerator {
     /// X11 modifier masks: Ctrl → ControlMask, Alt → Mod1Mask, Shift → ShiftMask, Meta → Mod4Mask.
     pub fn modifier_mask(&self) -> u8 {
         let mut mask = 0u8;
@@ -273,9 +292,136 @@ impl Accelerator {
     }
 }
 
+// ---------------------------------------------------------------- Windows key mapping
+
+// Win32 modifier flags for RegisterHotKey (the numeric values are stable across Windows versions,
+// so the mapping is pure and unit-tested on every platform).
+pub const WIN_MOD_ALT: u32 = 0x0001;
+pub const WIN_MOD_CONTROL: u32 = 0x0002;
+pub const WIN_MOD_SHIFT: u32 = 0x0004;
+pub const WIN_MOD_WIN: u32 = 0x0008;
+/// Holding a hotkey doesn't repeat WM_HOTKEY (Windows 7+).
+#[cfg(windows)]
+pub const WIN_MOD_NOREPEAT: u32 = 0x4000;
+
+/// The Win32 `MOD_*` mask for an accelerator's modifiers.
+pub fn win_modifiers(mods: Mods) -> u32 {
+    let mut mask = 0;
+    if mods.ctrl {
+        mask |= WIN_MOD_CONTROL;
+    }
+    if mods.alt {
+        mask |= WIN_MOD_ALT;
+    }
+    if mods.shift {
+        mask |= WIN_MOD_SHIFT;
+    }
+    if mods.meta {
+        mask |= WIN_MOD_WIN;
+    }
+    mask
+}
+
+/// The virtual-key code for a canonical key token on the US layout: A–Z and 0–9 map to their
+/// ASCII codes, named keys to their `VK_*` codes, and punctuation to the `VK_OEM_*` row.
+/// Anything else (for example a shifted symbol or a non-US character) returns `None` and is
+/// resolved with `VkKeyScanW` on Windows.
+pub fn vk_for_key(key: &str) -> Option<u32> {
+    match key {
+        "Space" => Some(0x20),
+        "Enter" => Some(0x0D),
+        "Tab" => Some(0x09),
+        "Escape" => Some(0x1B),
+        "Backspace" => Some(0x08),
+        "Delete" => Some(0x2E),
+        "Insert" => Some(0x2D),
+        "Home" => Some(0x24),
+        "End" => Some(0x23),
+        "PageUp" => Some(0x21),
+        "PageDown" => Some(0x22),
+        "Up" => Some(0x26),
+        "Down" => Some(0x28),
+        "Left" => Some(0x25),
+        "Right" => Some(0x27),
+        other => {
+            if let Some(number) = other
+                .strip_prefix('F')
+                .and_then(|rest| rest.parse::<u8>().ok())
+                .filter(|number| (1..=24).contains(number))
+            {
+                return Some(0x70 + u32::from(number - 1));
+            }
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) if c.is_ascii_uppercase() || c.is_ascii_digit() => Some(c as u32),
+                (Some(c), None) => vk_for_punctuation(c),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The US-layout `VK_OEM_*` code for a single punctuation character.
+fn vk_for_punctuation(c: char) -> Option<u32> {
+    Some(match c {
+        ';' => 0xBA,
+        '=' => 0xBB,
+        ',' => 0xBC,
+        '-' => 0xBD,
+        '.' => 0xBE,
+        '/' => 0xBF,
+        '`' => 0xC0,
+        '[' => 0xDB,
+        '\\' => 0xDC,
+        ']' => 0xDD,
+        '\'' => 0xDE,
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+impl Accelerator {
+    /// The RegisterHotKey modifier mask and virtual-key code for this accelerator. Keys outside
+    /// the US table are looked up with `VkKeyScanW`; any Shift/Ctrl/Alt state the layout needs to
+    /// type that character is folded into the modifiers.
+    pub fn win_binding(&self) -> Option<(u32, u32)> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
+
+        let base = win_modifiers(self.mods);
+        if let Some(vk) = vk_for_key(&self.key) {
+            return Some((base, vk));
+        }
+        let mut chars = self.key.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) if (c as u32) <= 0xFFFF => {
+                let scanned = unsafe { VkKeyScanW(c as u16) };
+                if scanned == -1 {
+                    return None;
+                }
+                let raw = scanned as u16;
+                let vk = u32::from(raw & 0xFF);
+                let state = (raw >> 8) & 0xFF;
+                let mut mods = base;
+                if state & 0x01 != 0 {
+                    mods |= WIN_MOD_SHIFT;
+                }
+                if state & 0x02 != 0 {
+                    mods |= WIN_MOD_CONTROL;
+                }
+                if state & 0x04 != 0 {
+                    mods |= WIN_MOD_ALT;
+                }
+                Some((mods, vk))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Find the keycode for `target` in an X11 keyboard mapping (`keysyms_per_keycode` symbols per
 /// keycode, starting at `first_keycode`). Columns 0 and 1 (unshifted and shifted) win over later
 /// columns. Uppercase ASCII letters also match their lowercase keysym.
+#[cfg(unix)]
 pub fn find_keycode(
     keysyms: &[Keysym],
     first_keycode: Keycode,
@@ -315,11 +461,13 @@ pub fn find_keycode(
 /// repeated presses) for the same physical hold. A release only ends the hold after
 /// [`REPEAT_HOLD_MS`] passes without another press, so a real second tap still counts.
 #[derive(Debug, Default)]
+#[cfg(any(unix, test))]
 pub struct Debounce {
     pressed: bool,
     released_at: Option<u64>,
 }
 
+#[cfg(any(unix, test))]
 impl Debounce {
     /// A KeyPress: true when it starts a new physical press, false while the key is held.
     pub fn press(&mut self) -> bool {
@@ -358,11 +506,11 @@ impl Debounce {
 enum Command {
     /// Grab `accelerator` (`""` means disabled), replacing any previous grab.
     Set(String),
-    /// Ungrab and close the X connection.
+    /// Ungrab and stop the listener.
     Stop,
 }
 
-/// The handle the worker (or the tray's quit path) uses to steer the X11 listener thread.
+/// The handle the worker (or the tray's quit path) uses to steer the shortcut listener thread.
 #[derive(Clone)]
 pub struct Hotkey {
     tx: Sender<Command>,
@@ -375,7 +523,7 @@ impl Hotkey {
         let _ = self.tx.send(Command::Set(accelerator.trim().to_owned()));
     }
 
-    /// Ungrab and close the X connection. Safe to call more than once.
+    /// Ungrab and stop the listener thread. Safe to call more than once.
     pub fn stop(&self) {
         let _ = self.tx.send(Command::Stop);
         let handle = self
@@ -416,8 +564,10 @@ fn send_status(jobs: &Sender<Job>, status: HotkeyStatus) {
 }
 
 /// The message for a missing display; also used as the status reason.
+#[cfg(unix)]
 const NO_DISPLAY: &str = "no X11 display";
 
+#[cfg(unix)]
 fn run(rx: Receiver<Command>, jobs: Sender<Job>) {
     let (conn, screen_num) = match x11rb::connect(None) {
         Ok(connected) => connected,
@@ -450,12 +600,14 @@ fn run(rx: Receiver<Command>, jobs: Sender<Job>) {
     run_x11(&conn, root, rx, jobs);
 }
 
+#[cfg(unix)]
 struct Grabbed {
     accel: Accelerator,
     keycode: Keycode,
     base_mask: u8,
 }
 
+#[cfg(unix)]
 fn run_x11(conn: &RustConnection, root: Window, rx: Receiver<Command>, jobs: Sender<Job>) {
     let mut current: Option<Grabbed> = None;
     let mut debounce = Debounce::default();
@@ -539,6 +691,7 @@ fn run_x11(conn: &RustConnection, root: Window, rx: Receiver<Command>, jobs: Sen
 }
 
 /// Grab `accelerator` on `root` (empty string: nothing). Returns `Ok(None)` when disabled.
+#[cfg(unix)]
 fn install_grab(
     conn: &RustConnection,
     root: Window,
@@ -584,6 +737,7 @@ fn install_grab(
     }))
 }
 
+#[cfg(unix)]
 fn keycode_for(conn: &RustConnection, accel: &Accelerator) -> Option<Keycode> {
     let setup = conn.setup();
     let first = setup.min_keycode;
@@ -601,6 +755,7 @@ fn keycode_for(conn: &RustConnection, accel: &Accelerator) -> Option<Keycode> {
     )
 }
 
+#[cfg(unix)]
 fn grab_error_reason(accel: &Accelerator, err: &ReplyError) -> String {
     match err {
         ReplyError::X11Error(error) if error.error_kind == ErrorKind::Access => {
@@ -613,11 +768,13 @@ fn grab_error_reason(accel: &Accelerator, err: &ReplyError) -> String {
     }
 }
 
+#[cfg(unix)]
 fn ungrab(conn: &RustConnection, root: Window, grabbed: &Grabbed) {
     release_grab(conn, root, grabbed.base_mask, grabbed.keycode, &LOCK_VARIANTS);
     let _ = conn.flush();
 }
 
+#[cfg(unix)]
 fn release_grab(
     conn: &RustConnection,
     root: Window,
@@ -627,6 +784,130 @@ fn release_grab(
 ) {
     for extra in extras {
         let _ = conn.ungrab_key(keycode, root, ModMask::from(base_mask | *extra));
+    }
+}
+
+// ---------------------------------------------------------------- Windows listener
+
+/// One press of a Windows hotkey sends one WM_HOTKEY message: MOD_NOREPEAT stops Windows from
+/// auto-repeating while the chord is held, so each message is a fresh press (no release events
+/// to debounce). This thread registers with a NULL window, which posts WM_HOTKEY to its own
+/// message queue, and drains that queue with a short poll so worker commands are picked up.
+#[cfg(windows)]
+fn run(rx: Receiver<Command>, jobs: Sender<Job>) {
+    win32::run(rx, jobs);
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::ptr;
+    use std::thread;
+
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
+
+    use super::{
+        Accelerator, Command, HotkeyStatus, Job, POLL_EVERY, Receiver, Sender, TryRecvError,
+        WIN_MOD_NOREPEAT, parse, send_status,
+    };
+
+    /// RegisterHotKey's id for our one shortcut. NULL hwnd scopes it to this thread's queue.
+    const HOTKEY_ID: i32 = 1;
+    /// `ERROR_HOTKEY_ALREADY_REGISTERED`: another app owns the combination.
+    const ERROR_HOTKEY_ALREADY_REGISTERED: u32 = 1409;
+
+    pub(super) fn run(rx: Receiver<Command>, jobs: Sender<Job>) {
+        let mut msg = MSG::default();
+        // Touch the queue first so RegisterHotKey always has a thread message queue to post to.
+        unsafe {
+            PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, 0);
+        }
+
+        let mut active: Option<Accelerator> = None;
+        loop {
+            loop {
+                match rx.try_recv() {
+                    Ok(Command::Set(accelerator)) => {
+                        if active.take().is_some() {
+                            unregister();
+                        }
+                        let status = match install(&accelerator) {
+                            Ok(Some(accel)) => {
+                                let status = HotkeyStatus::Active(accel.display());
+                                active = Some(accel);
+                                status
+                            }
+                            Ok(None) => HotkeyStatus::Disabled,
+                            Err(reason) => {
+                                eprintln!("pushnote-tray: hotkey unavailable: {reason}");
+                                HotkeyStatus::Unavailable(reason)
+                            }
+                        };
+                        send_status(&jobs, status);
+                    }
+                    Ok(Command::Stop) => {
+                        if active.take().is_some() {
+                            unregister();
+                        }
+                        return;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        if active.take().is_some() {
+                            unregister();
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // Drain this thread's message queue; WM_HOTKEY is the only one we care about.
+            loop {
+                let found = unsafe { PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) };
+                if found == 0 {
+                    break;
+                }
+                if msg.message == WM_HOTKEY && active.is_some() {
+                    let _ = jobs.send(Job::Toggle);
+                }
+            }
+            thread::sleep(POLL_EVERY);
+        }
+    }
+
+    /// Register `accelerator` (empty string: nothing). Returns `Ok(None)` when disabled.
+    fn install(accelerator: &str) -> Result<Option<Accelerator>, String> {
+        let accelerator = accelerator.trim();
+        if accelerator.is_empty() {
+            return Ok(None);
+        }
+        let accel =
+            parse(accelerator).ok_or_else(|| format!("invalid shortcut \"{accelerator}\""))?;
+        let (modifiers, vk) = accel
+            .win_binding()
+            .ok_or_else(|| format!("no key for {} on this keyboard", accel.display()))?;
+        let ok = unsafe {
+            RegisterHotKey(ptr::null_mut(), HOTKEY_ID, modifiers | WIN_MOD_NOREPEAT, vk)
+        };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            let reason = if code == ERROR_HOTKEY_ALREADY_REGISTERED {
+                format!("{} is already taken by another app", accel.display())
+            } else {
+                format!("Windows refused {} (error {code})", accel.display())
+            };
+            return Err(reason);
+        }
+        Ok(Some(accel))
+    }
+
+    fn unregister() {
+        unsafe {
+            UnregisterHotKey(ptr::null_mut(), HOTKEY_ID);
+        }
     }
 }
 
@@ -752,6 +1033,7 @@ mod tests {
         assert_eq!(default.display(), DEFAULT_ACCELERATOR);
     }
 
+    #[cfg(unix)]
     #[test]
     fn maps_keysym_and_modifier_masks() {
         assert_eq!(parse("Meta+Alt+N").unwrap().keysym(), 0x4E);
@@ -785,6 +1067,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn finds_keycodes_in_a_keyboard_mapping() {
         // Two keycodes (starting at 8): 8 = a/A + more columns; 9 = slash/question.
@@ -838,5 +1121,124 @@ mod tests {
         assert!(!d.pressed, "60 ms after the release ends the hold");
         assert!(d.press(), "the next physical press fires once");
         assert!(!d.press());
+    }
+
+    #[test]
+    fn maps_virtual_keys_and_win_modifier_flags() {
+        assert_eq!(vk_for_key("N"), Some(0x4E));
+        assert_eq!(vk_for_key("0"), Some(0x30));
+        assert_eq!(vk_for_key("9"), Some(0x39));
+        assert_eq!(vk_for_key("/"), Some(0xBF));
+        assert_eq!(vk_for_key(";"), Some(0xBA));
+        assert_eq!(vk_for_key("`"), Some(0xC0));
+        assert_eq!(vk_for_key("Space"), Some(0x20));
+        assert_eq!(vk_for_key("Enter"), Some(0x0D));
+        assert_eq!(vk_for_key("Tab"), Some(0x09));
+        assert_eq!(vk_for_key("Escape"), Some(0x1B));
+        assert_eq!(vk_for_key("Backspace"), Some(0x08));
+        assert_eq!(vk_for_key("Delete"), Some(0x2E));
+        assert_eq!(vk_for_key("Insert"), Some(0x2D));
+        assert_eq!(vk_for_key("Home"), Some(0x24));
+        assert_eq!(vk_for_key("End"), Some(0x23));
+        assert_eq!(vk_for_key("PageUp"), Some(0x21));
+        assert_eq!(vk_for_key("PageDown"), Some(0x22));
+        assert_eq!(vk_for_key("Left"), Some(0x25));
+        assert_eq!(vk_for_key("Right"), Some(0x27));
+        assert_eq!(vk_for_key("Up"), Some(0x26));
+        assert_eq!(vk_for_key("Down"), Some(0x28));
+        assert_eq!(vk_for_key("F1"), Some(0x70));
+        assert_eq!(vk_for_key("F12"), Some(0x7B));
+        assert_eq!(vk_for_key("F24"), Some(0x87));
+        assert_eq!(vk_for_key("É"), None, "non-ASCII keys resolve via VkKeyScanW");
+        assert_eq!(vk_for_key("Nope"), None);
+
+        // Ctrl → MOD_CONTROL, Alt → MOD_ALT, Shift → MOD_SHIFT, Meta → MOD_WIN.
+        assert_eq!(
+            win_modifiers(parse("Ctrl+Alt+N").unwrap().mods),
+            WIN_MOD_CONTROL | WIN_MOD_ALT
+        );
+        assert_eq!(win_modifiers(parse("Shift+F9").unwrap().mods), WIN_MOD_SHIFT);
+        assert_eq!(
+            win_modifiers(parse("Meta+Alt+N").unwrap().mods),
+            WIN_MOD_WIN | WIN_MOD_ALT
+        );
+        assert_eq!(
+            win_modifiers(parse("Ctrl+Alt+Shift+Meta+K").unwrap().mods),
+            WIN_MOD_CONTROL | WIN_MOD_ALT | WIN_MOD_SHIFT | WIN_MOD_WIN
+        );
+
+        // The default accelerator resolves to a full binding: Win+Alt+N.
+        let default = parse(DEFAULT_ACCELERATOR).expect("default parses");
+        assert_eq!(win_modifiers(default.mods), WIN_MOD_WIN | WIN_MOD_ALT);
+        assert_eq!(vk_for_key(&default.key), Some(0x4E));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_constants_match_windows_sys() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VK_0, VK_A, VK_BACK, VK_DELETE,
+            VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_NEXT,
+            VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
+            VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SPACE,
+            VK_TAB, VK_UP,
+        };
+
+        assert_eq!(WIN_MOD_ALT, MOD_ALT);
+        assert_eq!(WIN_MOD_CONTROL, MOD_CONTROL);
+        assert_eq!(WIN_MOD_SHIFT, MOD_SHIFT);
+        assert_eq!(WIN_MOD_WIN, MOD_WIN);
+        assert_eq!(WIN_MOD_NOREPEAT, MOD_NOREPEAT);
+
+        let pairs = [
+            ("Space", u32::from(VK_SPACE)),
+            ("Enter", u32::from(VK_RETURN)),
+            ("Tab", u32::from(VK_TAB)),
+            ("Escape", u32::from(VK_ESCAPE)),
+            ("Backspace", u32::from(VK_BACK)),
+            ("Delete", u32::from(VK_DELETE)),
+            ("Insert", u32::from(VK_INSERT)),
+            ("Home", u32::from(VK_HOME)),
+            ("End", u32::from(VK_END)),
+            ("PageUp", u32::from(VK_PRIOR)),
+            ("PageDown", u32::from(VK_NEXT)),
+            ("Up", u32::from(VK_UP)),
+            ("Down", u32::from(VK_DOWN)),
+            ("Left", u32::from(VK_LEFT)),
+            ("Right", u32::from(VK_RIGHT)),
+            ("F1", u32::from(VK_F1)),
+            ("F24", u32::from(VK_F24)),
+            ("A", u32::from(VK_A)),
+            ("0", u32::from(VK_0)),
+            (";", u32::from(VK_OEM_1)),
+            ("=", u32::from(VK_OEM_PLUS)),
+            (",", u32::from(VK_OEM_COMMA)),
+            ("-", u32::from(VK_OEM_MINUS)),
+            (".", u32::from(VK_OEM_PERIOD)),
+            ("/", u32::from(VK_OEM_2)),
+            ("`", u32::from(VK_OEM_3)),
+            ("[", u32::from(VK_OEM_4)),
+            ("\\", u32::from(VK_OEM_5)),
+            ("]", u32::from(VK_OEM_6)),
+            ("'", u32::from(VK_OEM_7)),
+        ];
+        for (key, expected) in pairs {
+            assert_eq!(vk_for_key(key), Some(expected), "VK for {key}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolves_layout_keys_with_vkkeyscan() {
+        // Shifted punctuation isn't in the US table; VkKeyScanW finds the key and its state.
+        let bang = parse("Ctrl+!").expect("ctrl+bang parses");
+        let (mods, vk) = bang.win_binding().expect("VkKeyScanW resolves !");
+        assert_eq!(vk & 0xFF, 0x31, "the 1 key on the US layout");
+        assert_ne!(mods & WIN_MOD_CONTROL, 0);
+        assert_ne!(mods & WIN_MOD_SHIFT, 0, "typing ! needs Shift on the US layout");
+
+        // A plain letter in the table needs no layout lookup and adds nothing.
+        let n = parse("Ctrl+Alt+N").expect("ctrl+alt+n parses");
+        assert_eq!(n.win_binding(), Some((WIN_MOD_CONTROL | WIN_MOD_ALT, 0x4E)));
     }
 }

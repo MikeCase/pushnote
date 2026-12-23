@@ -225,7 +225,7 @@ pub fn finish(s: &mut State, tx: &mut Tx, action: Action) {
         handle.hide();
     }
     // `tx.quit()` alone ends a headless run but does not stop the live host app on X11, so the
-    // host's own handle is asked as well.
+    // host's own handle is asked as well (harmless everywhere else).
     if let Some(app) = &s.app {
         app.quit();
     }

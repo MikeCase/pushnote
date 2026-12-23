@@ -89,12 +89,19 @@ label longer than about 190 pt is elided inside the pill. A 30 s idle auto-save 
 
 ```sh
 cargo build          # -> target/debug/pushnote-overlay
+cargo build --release   # -> target/release/pushnote-overlay (pushnote-overlay.exe on Windows)
 ```
 
 `rust-toolchain.toml` pins Rust 1.99.1, the channel Rune itself develops on. Cargo 1.97.1
 (this machine's previous default) refuses to load Rune's manifests as a git dependency
 ("`default-features = false` cannot override workspace's `default-features`"), so build with
 the pinned toolchain — plain `cargo build` in this folder picks it up.
+
+Windows builds work with the same pinned toolchain on either `x86_64-pc-windows-msvc` or
+`x86_64-pc-windows-gnu` (`cargo build --release` in `overlay\` from PowerShell or cmd). The
+only platform-specific dependencies are `x11rb` (unix) and `windows-sys` (Windows), both behind
+target cfg. Text falls back from Fira Sans / IBM Plex Mono to Segoe UI / Consolas (Cascadia
+Mono when installed) via `AppSpec::families`.
 
 The Rune git rev is pinned in `Cargo.toml` and in `Cargo.lock`. A warm dependency cache
 lives in `/tmp/rune-target`; `CARGO_TARGET_DIR=/tmp/rune-target cargo build` reuses it.
@@ -139,6 +146,13 @@ up there with a short `timeout_s` (around 0.1 s). In the real window it fires on
 - Do not pass arguments; arguments mean "tooling CLI".
 - The overlay takes X keyboard focus when it shows and does not restore the previous window
   afterwards — that stays the daemon's job.
+- On Windows the overlay renders with rounded corners, drop shadow and transparent margins in a
+  live session (verified on Windows 11), and the transparent margin is click-through. Rune's
+  `KeyPolicy::OnDemand` takes the foreground only when Windows' foreground lock allows the
+  process (the process recently had user input or was granted the right by
+  `AllowSetForegroundWindow`); a click on the card always focuses it, and showing alone never
+  steals focus when Windows refuses. If the daemon spawns the overlay while nothing has
+  foreground permission, the card may appear without keyboard focus until clicked.
 - On X11 Rune may log `transparency unavailable ... drawing it opaque` to stderr on startup;
   on the target desktop (KWin, compositing on) the card still renders with rounded corners and
   a drop shadow, as verified in a live session.
