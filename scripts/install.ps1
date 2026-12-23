@@ -58,6 +58,31 @@ function Fail {
     exit 1
 }
 
+function Invoke-Native {
+    # Run an external program without letting stderr output trigger a
+    # terminating NativeCommandError under $ErrorActionPreference = 'Stop'
+    # (Windows PowerShell 5.1 does this when stderr is redirected, e.g. *>).
+    # Output flows to the caller's streams; the exit code is left in
+    # $LASTEXITCODE for the caller to check.
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @()
+    )
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $code = 1
+    try {
+        & $FilePath @Arguments
+        $code = $LASTEXITCODE
+    } catch {
+        Write-Host ("warning: could not run ${FilePath}: " + $_.Exception.Message)
+        $code = 1
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    $global:LASTEXITCODE = $code
+}
+
 function New-TempDir {
     $root = [Environment]::GetEnvironmentVariable('TEMP')
     if (-not $root) { $root = [IO.Path]::GetTempPath() }
@@ -581,7 +606,7 @@ try {
                 Say 'building overlay + tray with cargo (this can take a minute)'
                 Push-Location (Join-Path $RepoRoot 'overlay')
                 try {
-                    & $cargo.Source build --release
+                    Invoke-Native -FilePath $cargo.Source -Arguments @('build', '--release')
                     if ($LASTEXITCODE -ne 0) { Fail 'cargo build --release failed' }
                 } finally {
                     Pop-Location
@@ -605,10 +630,11 @@ try {
             Push-Location $RepoRoot
             try {
                 if ($Uv) {
-                    & $Uv build --wheel --out-dir $distDir
+                    Invoke-Native -FilePath $Uv -Arguments @('build', '--wheel', '--out-dir', $distDir)
                     if ($LASTEXITCODE -ne 0) { Fail 'uv build --wheel failed' }
                 } else {
-                    & $PyExe @PyPrefix -m pip wheel --no-deps --wheel-dir $distDir $RepoRoot
+                    $wheelArgs = @($PyPrefix) + @('-m', 'pip', 'wheel', '--no-deps', '--wheel-dir', $distDir, $RepoRoot)
+                    Invoke-Native -FilePath $PyExe -Arguments $wheelArgs
                     if ($LASTEXITCODE -ne 0) { Fail 'pip wheel failed' }
                 }
             } finally {
@@ -658,25 +684,35 @@ try {
         if (Test-Path -LiteralPath $VenvDir) {
             Say "removing incomplete Python environment at $VenvDir"
             Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $VenvDir) {
+                Start-Sleep -Milliseconds 300
+                Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
         }
         Say "creating Python environment in $VenvDir"
         if ($Uv) {
-            & $Uv venv --python $Script:MinPython $VenvDir
+            Invoke-Native -FilePath $Uv -Arguments @('venv', '--clear', '--python', $Script:MinPython, $VenvDir)
             if ($LASTEXITCODE -ne 0) {
+                Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
                 Fail "could not create venv at $VenvDir (is Python $($Script:MinPython) available to uv?)"
             }
         } else {
-            & $PyExe @PyPrefix -m venv $VenvDir
-            if ($LASTEXITCODE -ne 0) { Fail "could not create venv at $VenvDir" }
+            $venvArgs = @($PyPrefix) + @('-m', 'venv', '--clear', $VenvDir)
+            Invoke-Native -FilePath $PyExe -Arguments $venvArgs
+            if ($LASTEXITCODE -ne 0) {
+                Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+                Fail "could not create venv at $VenvDir"
+            }
         }
         if (-not (Test-Path -LiteralPath $VenvPython -PathType Leaf)) {
+            Remove-Item -LiteralPath $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
             Fail "venv creation did not produce $VenvPython"
         }
     }
 
     if ($Uv) {
         Say "installing wheel $wheelName"
-        & $Uv pip install --python $VenvPython --reinstall $WheelPath
+        Invoke-Native -FilePath $Uv -Arguments @('pip', 'install', '--python', $VenvPython, '--reinstall', $WheelPath)
         if ($LASTEXITCODE -ne 0) { Fail 'uv pip install failed' }
     } else {
         $prev = $ErrorActionPreference
@@ -686,11 +722,11 @@ try {
         $ErrorActionPreference = $prev
         if ($installedCode -eq 0) {
             Say "upgrading wheel $wheelName"
-            & $VenvPython -m pip install --upgrade --force-reinstall --disable-pip-version-check $WheelPath
+            Invoke-Native -FilePath $VenvPython -Arguments @('-m', 'pip', 'install', '--upgrade', '--force-reinstall', '--disable-pip-version-check', $WheelPath)
             if ($LASTEXITCODE -ne 0) { Fail 'pip install failed' }
         } else {
             Say "installing wheel $wheelName"
-            & $VenvPython -m pip install --upgrade --disable-pip-version-check $WheelPath
+            Invoke-Native -FilePath $VenvPython -Arguments @('-m', 'pip', 'install', '--upgrade', '--disable-pip-version-check', $WheelPath)
             if ($LASTEXITCODE -ne 0) { Fail 'pip install failed' }
         }
     }
@@ -702,10 +738,12 @@ try {
         $gpuPkgs = @('nvidia-cublas-cu12', 'nvidia-cudnn-cu12', 'nvidia-cuda-nvrtc-cu12')
         Say 'installing NVIDIA CUDA runtime wheels (nvidia-cublas-cu12, nvidia-cudnn-cu12, nvidia-cuda-nvrtc-cu12)'
         if ($Uv) {
-            & $Uv pip install --python $VenvPython @gpuPkgs
+            $gpuArgs = @('pip', 'install', '--python', $VenvPython) + $gpuPkgs
+            Invoke-Native -FilePath $Uv -Arguments $gpuArgs
             if ($LASTEXITCODE -ne 0) { Fail 'uv pip install of NVIDIA CUDA wheels failed' }
         } else {
-            & $VenvPython -m pip install --upgrade --disable-pip-version-check @gpuPkgs
+            $gpuArgs = @('-m', 'pip', 'install', '--upgrade', '--disable-pip-version-check') + $gpuPkgs
+            Invoke-Native -FilePath $VenvPython -Arguments $gpuArgs
             if ($LASTEXITCODE -ne 0) { Fail 'pip install of NVIDIA CUDA wheels failed' }
         }
     }
@@ -760,14 +798,10 @@ try {
 
     # Best-effort doctor run; never fail install because of it.
     Say 'checking installation'
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
     try {
-        & $VenvPushnote doctor
+        Invoke-Native -FilePath $VenvPushnote -Arguments @('doctor')
     } catch {
         Write-Host ("warning: doctor failed: " + $_.Exception.Message)
-    } finally {
-        $ErrorActionPreference = $prev
     }
 
     if (-not $NoStart) {
