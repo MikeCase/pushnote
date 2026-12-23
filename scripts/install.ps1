@@ -15,6 +15,7 @@ param(
     [switch]$Update,
     [switch]$Uninstall,
     [switch]$Purge,
+    [switch]$KeepAppDir,
     [string]$FromArchive = '',
     [string]$PrebuiltDir = $env:PUSHNOTE_PREBUILT_DIR,
     [string]$InstallDir = $env:PUSHNOTE_INSTALL_DIR,
@@ -119,6 +120,8 @@ Usage: install.ps1 [options]
                         keeps config, state and kept audio
   -Purge                with -Uninstall, also remove config, state and kept audio
                         (never notes folders)
+  -KeepAppDir           with -Uninstall, leave the install directory in place
+                        (used by the Pushnote Setup uninstaller)
   -FromArchive PATH|URL install from a local release zip or http(s) URL
   -PrebuiltDir DIR      directory containing pushnote-overlay.exe and
                         pushnote-tray.exe (or set PUSHNOTE_PREBUILT_DIR)
@@ -489,7 +492,9 @@ function Invoke-Uninstall {
         Say "removed $binDir from your user PATH"
     }
 
-    if (Test-Path -LiteralPath $InstallDir) {
+    if ($KeepAppDir) {
+        Say "leaving install directory in place for the Setup uninstaller: $InstallDir"
+    } elseif (Test-Path -LiteralPath $InstallDir) {
         Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $InstallDir) {
             Start-Sleep -Milliseconds 500
@@ -506,6 +511,9 @@ function Invoke-Uninstall {
         Remove-Tree -Path $LocalDataDir
         Remove-Tree -Path $ConfigDir
         Say 'removed installed files, shortcuts, config, state and kept audio (notes folders untouched)'
+    } elseif ($KeepAppDir) {
+        Say 'removed shortcuts and PATH entry; install directory left for the Setup uninstaller'
+        Say "kept: $ConfigDir, $StateDir, $RuntimeDir, $KeepDir"
     } else {
         Say 'removed installed files, shortcuts and venv'
         Say "kept: $ConfigDir, $StateDir, $RuntimeDir, $KeepDir"

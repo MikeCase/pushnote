@@ -85,7 +85,19 @@ Config, state and recordings stay per-user.
 
 ### Windows 10/11 (beta)
 
-Download `pushnote-windows-x86_64.zip` from
+Download `Pushnote-Setup-<version>.exe` from
+[Releases](https://github.com/MikeCase/pushnote/releases/latest) and run it.
+It's a per-user install, no admin prompt, same layout and requirements as the
+zip installer below (Python 3.12+ or [uv](https://docs.astral.sh/uv/) must be
+on PATH). The optional "NVIDIA GPU runtime" task installs the CUDA wheels
+into the venv for faster transcription on NVIDIA cards; skip it otherwise.
+The installer is unsigned, so SmartScreen may ask you to confirm before it
+runs. Uninstall from Settings → Apps → Pushnote; config, state and kept audio
+stay put (run `install.ps1 -Uninstall -Purge` if you want those gone too; your
+notes folders are never touched). If installation fails, the log is at
+`%LOCALAPPDATA%\pushnote\install.log`.
+
+Prefer the script? Download `pushnote-windows-x86_64.zip` from
 [Releases](https://github.com/MikeCase/pushnote/releases/latest), extract it,
 and in PowerShell run:
 
@@ -93,7 +105,8 @@ and in PowerShell run:
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-From a checkout, run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
+The setup exe wraps the same zip and script, so either path gives you the
+same install. From a checkout, run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
 (it uses prebuilt exes from `overlay\target\release` or `dist\`, or builds the
 wheel/exes itself). The installer creates a per-user install under
 `%LOCALAPPDATA%\Programs\pushnote` with an isolated Python venv and the

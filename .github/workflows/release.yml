@@ -165,6 +165,34 @@ jobs:
           if ($zip.Length -le 0) { throw "zip is empty" }
           Write-Host ("built {0} ({1:N0} bytes)" -f $zip.FullName, $zip.Length)
 
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Pinned Inno Setup 6 (6.7.4); install per-user under RUNNER_TEMP.
+          $innoVer = '6.7.4'
+          $innoDir = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          $iscc = Join-Path $innoDir 'ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) {
+            $innoSetup = Join-Path $env:RUNNER_TEMP "innosetup-$innoVer.exe"
+            $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-$innoVer.exe"
+            Invoke-WebRequest -Uri $url -OutFile $innoSetup -UseBasicParsing
+            $proc = Start-Process -FilePath $innoSetup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=`"$innoDir`"" -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "Inno Setup installer failed with exit code $($proc.ExitCode)" }
+          }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw "ISCC.exe not found at $iscc" }
+          $m = Select-String -Path pyproject.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1
+          if (-not $m) { throw "could not read version from pyproject.toml" }
+          $version = $m.Matches[0].Groups[1].Value
+          $repo = (Get-Location).Path
+          & $iscc "/DAppVersion=$version" "/DRepoRoot=$repo" "packaging/windows/pushnote.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+          $setup = "dist/Pushnote-Setup-$version.exe"
+          if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw "installer not found: $setup" }
+          $exe = Get-Item -LiteralPath $setup
+          if ($exe.Length -le 0) { throw "installer is empty: $setup" }
+          Write-Host ("built {0} ({1:N0} bytes)" -f $exe.FullName, $exe.Length)
+
       - name: Determine release tag
         id: tag
         shell: pwsh
@@ -189,3 +217,4 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           files: |
             dist/pushnote-windows-x86_64.zip
+            dist/Pushnote-Setup-*.exe

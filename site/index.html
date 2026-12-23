@@ -584,7 +584,7 @@ systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre
               <span class="step-block__num">03</span>
               <div>
                 <h3>Windows 10/11 (beta)</h3>
-                <p>Download <code class="inline">pushnote-windows-x86_64.zip</code> from Releases, extract it, and in PowerShell run the installer. Per-user, no admin: it creates an isolated Python venv under <code class="inline">%LOCALAPPDATA%\Programs\pushnote</code> with the overlay and tray exes, adds <code class="inline">pushnote</code> to your PATH, creates Startup and Start Menu shortcuts (the daemon runs hidden via <code class="inline">pythonw</code>), starts them and runs <code class="inline">doctor</code>.</p>
+                <p>Download <code class="inline">Pushnote-Setup-0.2.0.exe</code> from Releases and run it. Per-user, no admin: it creates an isolated Python venv under <code class="inline">%LOCALAPPDATA%\Programs\pushnote</code> with the overlay and tray exes, adds <code class="inline">pushnote</code> to your PATH, creates Startup and Start Menu shortcuts (the daemon runs hidden via <code class="inline">pythonw</code>), starts them and runs <code class="inline">doctor</code>. It registers in Settings → Apps for uninstall, and has an optional NVIDIA GPU runtime task. Unsigned, so SmartScreen may ask you to confirm. Prefer a script? Grab <code class="inline">pushnote-windows-x86_64.zip</code>, extract it, and run in PowerShell:</p>
               </div>
             </div>
             <div class="code">
@@ -594,7 +594,7 @@ systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre
               </div>
 <pre><code>powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1</code></pre>
             </div>
-            <p class="caption caption--tight">Options: <code class="inline">-Update</code>, <code class="inline">-Uninstall</code>, <code class="inline">-Purge</code> (also removes config, state and kept audio; never notes folders), <code class="inline">-Gpu</code>, <code class="inline">-Help</code>. Needs Python 3.12+ or <code class="inline">uv</code> on PATH. Grab the zip from <a href="https://github.com/MikeCase/pushnote/releases/latest">Releases</a>.</p>
+            <p class="caption caption--tight">The script takes <code class="inline">-Update</code>, <code class="inline">-Uninstall</code>, <code class="inline">-Purge</code> (also removes config, state and kept audio; never notes folders), <code class="inline">-Gpu</code>, <code class="inline">-Help</code>. Either way needs Python 3.12+ or <code class="inline">uv</code> on PATH. Grab both from <a href="https://github.com/MikeCase/pushnote/releases/latest">Releases</a>.</p>
             <dl class="hotkey" style="margin-top: 14px">
               <div><dt>Preview</dt><dd>No <code class="inline">kdialog</code>: <code class="inline">preview.mode</code> is <code class="inline">overlay</code>, <code class="inline">auto</code> or <code class="inline">none</code>; without an overlay binary the note saves as-is</dd></div>
               <div><dt>Context</dt><dd>Active window, terminal/git, editor and browser URL through the extension bridge work; selected text is Linux/X11 only</dd></div>
