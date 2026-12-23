@@ -35,7 +35,8 @@ and offers **Retry queued notes**.
 
 ## Requirements
 
-- Linux/X11 (tested on KDE Plasma 5.27; Wayland not tested)
+- Linux/X11 (tested on KDE Plasma 5.27; Wayland not tested) or
+  Windows 10/11 (beta)
 - PipeWire (`pw-record`, `pactl`) — capture uses `pw-record`, not `parec`
 - Python 3.12 — provisioned by the installer via [uv](https://docs.astral.sh/uv/); the `.deb` bundles a relocatable venv and needs system `python3.12`
 - Rust 1.99.1 — only to build the overlay/tray from source; prebuilt binaries ship in GitHub Releases (`overlay/rust-toolchain.toml` pins the version)
@@ -78,8 +79,38 @@ systemctl --user enable --now pushnote.service pushnote-tray.service
 ```
 
 The `.deb` installs `/usr/bin/pushnote`, `pushnote-overlay`, `pushnote-tray`,
-the venv in `/opt/pushnote/venv`, icons, a desktop entry and user units in
-`/usr/lib/systemd/user`. Config, state and recordings stay per-user.
+the venv in `/opt/pushnote/venv`, icons, a desktop entry, user units in
+`/usr/lib/systemd/user`, and the license/notices in `/usr/share/doc/pushnote`.
+Config, state and recordings stay per-user.
+
+### Windows 10/11 (beta)
+
+Download `pushnote-windows-x86_64.zip` from
+[Releases](https://github.com/MikeCase/pushnote/releases/latest), extract it,
+and in PowerShell run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+```
+
+From a checkout, run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1`
+(it uses prebuilt exes from `overlay\target\release` or `dist\`, or builds the
+wheel/exes itself). The installer creates a per-user install under
+`%LOCALAPPDATA%\Programs\pushnote` with an isolated Python venv and the
+`pushnote-overlay.exe` / `pushnote-tray.exe` GUI binaries, adds a `pushnote.cmd`
+shim to your user PATH, creates Startup and Start Menu shortcuts (the daemon
+runs hidden via `pythonw.exe`), and starts them. It needs Python 3.12+ or
+[uv](https://docs.astral.sh/uv/) on PATH.
+
+Options: `-Update`, `-Uninstall`, `-Purge` (also removes config/state/kept
+audio; never notes folders), `-Gpu` (installs the optional NVIDIA CUDA wheels
+into the venv — not bundled), `-InstallDir <dir>`, `-NoStartup`, `-NoStart`,
+`-FromArchive <path|url>`, `-Help`.
+
+Config lives in `%APPDATA%\pushnote\config.toml`, state/logs in
+`%LOCALAPPDATA%\pushnote\`, recordings in `%LOCALAPPDATA%\pushnote\audio` when
+`keep_audio` is on. See [Windows notes](#windows-notes) for platform
+differences.
 
 ### Set your hotkey and notes apps
 
@@ -373,8 +404,11 @@ in `site-packages` on its own — pushnote registers their directories with the
 loader when a non-CPU device loads. Install them into the venv with
 `uv pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` (or
 `pip install .[gpu-win]`); without them transcription falls back to CPU
-automatically. Set `PUSHNOTE_CUDA_DLL_DIRS` (`;`-separated) to point at the
-DLL directories if they live somewhere else.
+automatically. These NVIDIA packages are not bundled with Pushnote or its
+installers — they are downloaded by your package manager and governed by
+NVIDIA's own license terms (CUDA EULA / cuDNN license), not Pushnote's MIT
+license. Set `PUSHNOTE_CUDA_DLL_DIRS` (`;`-separated) to point at the DLL
+directories if they live somewhere else.
 
 ## Privacy
 
@@ -441,3 +475,11 @@ cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
 ## License
 
 [MIT](LICENSE) © Mike Case.
+
+Third-party components bundled with Pushnote or installed with it — Python
+runtime packages, the Rust crates behind the overlay and tray (including Rune
+and its embedded fonts), FFmpeg bundled in PyAV, the speech models downloaded
+at runtime, and the optional NVIDIA GPU packages — are documented in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), with summary tables and full
+license texts/notices. Regenerate that file with
+`.venv/bin/python scripts/generate_notices.py` after a dependency bump.
