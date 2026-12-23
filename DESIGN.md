@@ -170,8 +170,9 @@ One bullet per capture, appended to today's daily note. Rendered form:
   daily note is one note titled `Voice notes — 2026-12-22`, created on the first
   capture of the day, with each bullet appended to its content (Quill Delta).
   See §7.2.
-- *Markdown folder* (fallback/default until integrations are trusted):
-  `~/notes/daily/2026-12-22.md`, create-on-demand, append atomically.
+- *Markdown folder* (the default; Notecraft and Anchor are added through
+  Settings → Add notes app): `~/notes/daily/2026-12-22.md`, create-on-demand,
+  append atomically.
 
 ## 7. Sinks
 
@@ -185,7 +186,7 @@ where `note = { id (uuid), created_at, text, context{app, title, repo, branch, f
 The uuid is the idempotency key: a retry must never duplicate a bullet.
 
 **One sink at a time, switchable.** The default destination is a single
-config setting (`sink = "notecraft"`), overridable per note in the preview.
+config setting (`sink = "markdown"`), overridable per note in the preview.
 Simultaneous fan-out (writing the same note to two apps) is supported by the
 router shape but off by default — duplicated notes mean two copies to keep in
 sync and a preview that can't show you where it actually landed. The router
@@ -211,7 +212,7 @@ def register(name: str):
     return deco
 
 def create_sink(cfg) -> NoteSink:
-    # cfg.sink = "notecraft"; per-sink block is [sinks.notecraft]
+    # cfg.sink = "markdown"; per-sink block is [sinks.markdown]
     return _SINKS[cfg.sink](cfg.sinks[cfg.sink])
 ```
 
@@ -394,7 +395,8 @@ URL. Optional later: tag captures `voice` so they're filterable.
   destination picker (click the `→ Notecraft ⌄` pill or `Ctrl+D` to cycle
   Notecraft → Anchor → Markdown for one note; the chosen sink is what the
   outbox records). Markdown sink got an invisible `pushnote:id` marker for
-  retry idempotency. Default sink stays `notecraft`.
+  retry idempotency. Default sink is `markdown`; Notecraft and Anchor are
+  opt-in via Settings → Add notes app.
 - **M4 — polish (done):** `pushnote-tray` (second Rune binary, systemd user
   unit) with StatusNotifierItem tray (status, Settings…, Retry queued notes,
   Quit), a full-config Settings window driven by `config.get`/`config.set`
@@ -435,8 +437,10 @@ size they'd be structure without a problem to solve.
 
 ## 13. Resolved decisions
 
-1. **Default sink:** Notecraft. The preview can still override per note; this
-   just decides where Enter sends it.
+1. **Default sink:** Markdown folder. A fresh install writes one markdown
+   sink; Notecraft and Anchor are added later with Settings → Add notes app.
+   The preview can still override per note; this just decides where Enter
+   sends it.
 2. **Notecraft layout:** a `Daily` section with one page per day (title
    `YYYY-MM-DD`), created on the first note of the day. Not a single Inbox.
 3. **Anchor shape:** one rolling `Voice notes — YYYY-MM-DD` note per day, with

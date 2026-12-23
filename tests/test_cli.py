@@ -174,7 +174,7 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli.ipc, "request", no_daemon)
     assert cli.main(["doctor"]) == 0
     out = capsys.readouterr().out
-    assert "sink=notecraft enabled=notecraft,anchor,markdown" in out
+    assert "sink=markdown enabled=markdown" in out
     types_line = next(
         line for line in out.splitlines() if line.startswith("sink types:")
     )

@@ -22,7 +22,7 @@ The full design notes live in [DESIGN.md](DESIGN.md).
    with a CPU fallback), biased with the repo/branch/filename and any
    `.pushnote.toml` glossary terms.
 4. **Preview card** (a small Rune overlay, top-centre): editable transcript
-   pre-selected, context chips, and `→ Notecraft ⌄`. **Enter** saves, **Esc**
+   pre-selected, context chips, and `→ Markdown folder ⌄`. **Enter** saves, **Esc**
    discards, **Ctrl+R** re-records, **Ctrl+D** or clicking the pill cycles the
    destination for this note, **Shift+Enter** adds a newline. 30 s of idle
    auto-saves the text as-is.
@@ -40,7 +40,8 @@ and offers **Retry queued notes**.
 - Python 3.12 — provisioned by the installer via [uv](https://docs.astral.sh/uv/); the `.deb` bundles a relocatable venv and needs system `python3.12`
 - Rust 1.99.1 — only to build the overlay/tray from source; prebuilt binaries ship in GitHub Releases (`overlay/rust-toolchain.toml` pins the version)
 - `xprop`, `git`; optionally `kdialog` (fallback preview) and `gdbus` (toasts)
-- At least one notes backend (pick in Settings → Notes apps):
+- At least one notes backend — a fresh install starts with the **Markdown /
+  Obsidian folder** sink enabled; add other apps in Settings → Notes apps:
   - **Markdown / Obsidian folder** — nothing extra
   - **Notecraft** — the `notecraft-cli` binary
   - **Anchor** — a running Anchor instance and an API token (default URL `http://localhost:3240`)
@@ -91,11 +92,13 @@ Check the install with `pushnote doctor` and `pushnote status`.
 
 ### Notes apps setup
 
-Open the tray icon → **Settings → Notes apps**. Each configured notes app is a
+Open the tray icon → **Settings → Notes apps**. A fresh config has one notes
+app: **Markdown folder** (`~/notes/daily`). Each configured notes app is a
 card: name, type, enabled switch, **Default**, **Remove**. **Add notes app**
 opens a chooser of available types (Markdown/Obsidian folder, Notecraft, Anchor,
 Command, Webhook, plus any plugins you've installed) and adds a new instance
-pre-filled with that type's default fields. You can have several instances of
+pre-filled with that type's default fields — use it to add Notecraft or Anchor
+when you want them. You can have several instances of
 the same type (e.g. two vaults). Enabled instances appear in the overlay
 destination picker (default first), so if you enable both Notecraft and Anchor
 you can still send any single note to either one; the default gets Enter.
@@ -277,7 +280,7 @@ Settings writes `~/.config/pushnote/config.toml` (full schema, mode 600) and the
 daemon applies changes live for the next note. Defaults:
 
 ```toml
-sink = "notecraft"                      # default instance id (must be enabled)
+sink = "markdown"                       # default instance id (must be enabled)
 
 [audio]
 source = ""                             # PipeWire source name; empty = system default
@@ -303,31 +306,34 @@ overlay_bin = ""                        # explicit path to pushnote-overlay
 poll_seconds = 2.0
 backoff_s = [5, 15, 60, 300, 900, 3600]
 
-[sinks.notecraft]                       # instance id; add as many as you like
-type = "notecraft"
-label = "Notecraft"
-enabled = true
-notebook = "Pushnote"
-section = "Daily"
-notebooks = ""                          # empty = notecraft's default notebooks folder
-page_format = "cmgfm"                   # cmgfm | html | "" (notebook default)
-
-[sinks.anchor]
-type = "anchor"
-label = "Anchor"
-enabled = true
-base_url = "http://localhost:3240"
-token_file = "~/.config/pushnote/anchor.token"
-tag = "voice"
-timeout_s = 10
-
-[sinks.markdown]
+[sinks.markdown]                        # the only default instance
 type = "markdown"
 label = "Markdown folder"
 enabled = true
 dir = "~/notes/daily"
 
-# Example extra instances (uncomment after filling in):
+# Add Notecraft, Anchor or other apps via Settings → Notes apps → Add notes app.
+# Their config blocks look like this:
+#
+# [sinks.notecraft]                     # instance id; add as many as you like
+# type = "notecraft"
+# label = "Notecraft"
+# enabled = true
+# notebook = "Pushnote"
+# section = "Daily"
+# notebooks = ""                        # empty = notecraft's default notebooks folder
+# page_format = "cmgfm"                 # cmgfm | html | "" (notebook default)
+#
+# [sinks.anchor]
+# type = "anchor"
+# label = "Anchor"
+# enabled = true
+# base_url = "http://localhost:3240"
+# token_file = "~/.config/pushnote/anchor.token"
+# tag = "voice"
+# timeout_s = 10
+#
+# Example extra instances:
 # [sinks.obsidian]
 # type = "markdown"
 # label = "Obsidian"

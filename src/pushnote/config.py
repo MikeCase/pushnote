@@ -21,7 +21,7 @@ DEFAULT_MARKDOWN_DIR = "~/notes/daily"
 DEFAULT_KEEP_DIR = "~/.local/share/pushnote/audio"
 WINDOWS_DEFAULT_KEEP_DIR = "%LOCALAPPDATA%/pushnote/audio"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
-DEFAULT_SINK_ID = "notecraft"
+DEFAULT_SINK_ID = "markdown"
 DEFAULT_ANCHOR_URL = "http://localhost:3240"
 DEFAULT_HOTKEY = "Meta+Alt+N"
 
@@ -127,32 +127,7 @@ class OutboxConfig:
 
 
 def _default_sinks() -> dict[str, dict]:
-    from .sinks.anchor import DEFAULT_TAG, DEFAULT_TOKEN_FILE
-    from .sinks.notecraft import (
-        DEFAULT_NOTEBOOK,
-        DEFAULT_PAGE_FORMAT,
-        DEFAULT_SECTION,
-    )
-
     return {
-        "notecraft": {
-            "type": "notecraft",
-            "label": "Notecraft",
-            "enabled": True,
-            "notebook": DEFAULT_NOTEBOOK,
-            "section": DEFAULT_SECTION,
-            "notebooks": "",
-            "page_format": DEFAULT_PAGE_FORMAT,
-        },
-        "anchor": {
-            "type": "anchor",
-            "label": "Anchor",
-            "enabled": True,
-            "base_url": DEFAULT_ANCHOR_URL,
-            "token_file": DEFAULT_TOKEN_FILE,
-            "tag": DEFAULT_TAG,
-            "timeout_s": 10.0,
-        },
         "markdown": {
             "type": "markdown",
             "label": "Markdown folder",
