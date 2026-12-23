@@ -315,7 +315,7 @@ sink = "markdown"                       # default instance id (must be enabled)
 
 [audio]
 source = ""                             # PipeWire source name; empty = system default
-speech_threshold = 350                  # int16 RMS threshold for speech detection
+speech_threshold = 350                  # int16 RMS threshold for speech detection; a manual stop still transcribes >=0.3s below it
 silence_hold_ms = 1500                  # auto-stop after this much silence
 max_seconds = 300                       # hard recording cap
 keep_audio = false                      # keep the WAV after a save (moved to keep_dir)
@@ -429,8 +429,11 @@ directories if they live somewhere else.
   Notecraft CLI, Anchor reachability and token presence, and the daemon socket.
 - **No sound captured / mic is quiet**: some headsets (a quiet mic is common)
   report very low levels — the daemon normalizes before transcription, but
-  `speech_threshold` may need lowering or raising for your mic. Don't use
-  `parec`: on PipeWire it can return silence; pushnote uses `pw-record`.
+  `speech_threshold` may need lowering or raising for your mic. Pressing the
+  hotkey to stop manually always transcribes the captured audio (down to
+  0.3 s), even if it never crossed `speech_threshold`; only silence auto-stop
+  or `max_seconds` with no speech discards the clip. Don't use `parec`: on
+  PipeWire it can return silence; pushnote uses `pw-record`.
 - **Hotkey does nothing**: the KDE custom shortcut command must be something
   the shortcut runner can execute — use `~/.local/bin/pushnote toggle` if
   `pushnote` isn't on its PATH.

@@ -921,6 +921,70 @@ def test_sounddevice_record_below_threshold_is_silence(tmp_path):
     assert not (tmp_path / "run").exists()
 
 
+def test_sounddevice_manual_stop_below_threshold_keeps_wav(tmp_path, caplog):
+    quiet = _loud(5, value=100)
+    stop, hook = _stop_after(4)
+    sd = FakeSD(chunks=quiet, sleep=0.0, read_hook=hook)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    with caplog.at_level(logging.INFO):
+        result = rec.record(stop, threading.Event())
+
+    assert result is not None
+    assert result.path.is_file()
+    assert result.path.stat().st_size > 44
+    assert result.duration_s == pytest.approx(0.4, abs=0.02)
+    assert result.peak == 100
+    with wave.open(str(result.path), "rb") as wav:
+        assert wav.getnchannels() == 1
+        assert wav.getsampwidth() == 2
+        assert wav.getframerate() == 16000
+        assert wav.getnframes() == round(result.duration_s * 16000)
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        "manual stop: keeping 0.40s capture" in m
+        and "below speech threshold" in m
+        and "max_rms=100" in m
+        for m in messages
+    )
+    stream = sd.streams[0]
+    assert stream.stopped and stream.closed
+
+
+def test_sounddevice_short_manual_stop_returns_none(tmp_path, caplog):
+    quiet = _loud(3, value=100)
+    stop, hook = _stop_after(2)
+    sd = FakeSD(chunks=quiet, sleep=0.0, read_hook=hook)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    with caplog.at_level(logging.INFO):
+        assert rec.record(stop) is None
+    assert not (tmp_path / "run").exists()
+    assert any("no speech detected" in r.getMessage() for r in caplog.records)
+
+
+def test_sounddevice_cancel_takes_precedence_over_manual_stop(tmp_path):
+    quiet = _loud(5, value=100)
+    stop = threading.Event()
+    cancel = threading.Event()
+    count = {"n": 0}
+
+    def hook():
+        count["n"] += 1
+        if count["n"] >= 3:
+            stop.set()
+            cancel.set()
+
+    sd = FakeSD(chunks=quiet, sleep=0.0, read_hook=hook)
+    rec = SoundDeviceRecorder(
+        _cfg(silence_hold_ms=10_000, max_seconds=5.0), tmp_path / "run", sd=sd
+    )
+    assert rec.record(stop, cancel) is None
+    assert not (tmp_path / "run").exists()
+
+
 def test_sounddevice_record_cancel_stops_and_returns_none(tmp_path):
     sd = FakeSD(chunks=_loud(100), sleep=0.01)
     rec = SoundDeviceRecorder(

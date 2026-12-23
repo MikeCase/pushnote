@@ -21,6 +21,9 @@ from .procutil import no_window_kwargs
 RATE = 16000
 BLOCK_BYTES = 3200  # 1600 samples = 0.1s of s16 mono
 BLOCK_FRAMES = RATE // 10  # 1600 frames = 0.1s at 16 kHz
+# A manual stop always transcribes what was captured, even if it never crossed
+# speech_threshold; drop only accidental sub-0.3s taps.
+MIN_MANUAL_STOP_S = 0.3
 
 log = logging.getLogger("pushnote.audio")
 
@@ -122,7 +125,9 @@ class PwRecordRecorder:
     ) -> Recording | None:
         """Record until stop_event, silence hold, or max_seconds.
 
-        Returns None if no speech was detected (or cancelled/error).
+        Returns None if cancelled/error, or if no speech was detected. A manual
+        stop (``stop_event`` set externally) keeps the capture even below the
+        speech threshold, as long as at least ``MIN_MANUAL_STOP_S`` was recorded.
         """
         started = time.monotonic()
         skip_until = started + max(0.0, self.cfg.startup_skip_s)
@@ -193,15 +198,30 @@ class PwRecordRecorder:
         if cancel_event is not None and cancel_event.is_set():
             return None
         if not speech:
-            self.log.info(
-                "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs rc=%s stderr=%r)",
-                blocks,
-                max_rms,
-                time.monotonic() - started,
-                proc.returncode,
-                stderr_text[:300],
-            )
-            return None
+            elapsed = time.monotonic() - started
+            captured_s = sum(len(chunk) for chunk in chunks) / 2.0 / RATE
+            if stop_event.is_set() and captured_s >= MIN_MANUAL_STOP_S:
+                self.log.info(
+                    "manual stop: keeping %.2fs capture (below speech threshold, "
+                    "max_rms=%.0f blocks=%d elapsed=%.2fs)",
+                    captured_s,
+                    max_rms,
+                    blocks,
+                    elapsed,
+                )
+            else:
+                self.log.info(
+                    "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs "
+                    "manual_stop=%s captured_s=%.2f rc=%s stderr=%r)",
+                    blocks,
+                    max_rms,
+                    elapsed,
+                    stop_event.is_set(),
+                    captured_s,
+                    proc.returncode,
+                    stderr_text[:300],
+                )
+                return None
 
         return _finish_recording(
             self.runtime_dir, b"".join(chunks), started=started, log=self.log
@@ -714,17 +734,35 @@ class SoundDeviceRecorder:
         if cancel_event is not None and cancel_event.is_set():
             return None
         if not speech:
-            self.log.info(
-                "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs "
-                "device=%r hostapi=%r source=%r)",
-                blocks,
-                max_rms,
-                time.monotonic() - started,
-                chosen.label,
-                chosen.hostapi,
-                self.cfg.source,
+            elapsed = time.monotonic() - started
+            captured_s = sum(int(chunk.size) for chunk in mono_chunks) / float(
+                native_sr
             )
-            return None
+            if stop_event.is_set() and captured_s >= MIN_MANUAL_STOP_S:
+                self.log.info(
+                    "manual stop: keeping %.2fs capture (below speech threshold, "
+                    "max_rms=%.0f blocks=%d elapsed=%.2fs device=%r hostapi=%r)",
+                    captured_s,
+                    max_rms,
+                    blocks,
+                    elapsed,
+                    chosen.label,
+                    chosen.hostapi,
+                )
+            else:
+                self.log.info(
+                    "no speech detected (blocks=%d max_rms=%.0f elapsed=%.2fs "
+                    "manual_stop=%s captured_s=%.2f device=%r hostapi=%r source=%r)",
+                    blocks,
+                    max_rms,
+                    elapsed,
+                    stop_event.is_set(),
+                    captured_s,
+                    chosen.label,
+                    chosen.hostapi,
+                    self.cfg.source,
+                )
+                return None
 
         native = np.concatenate(mono_chunks)
         resampled = resample_to_rate(native, native_sr, RATE)

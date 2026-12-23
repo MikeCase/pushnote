@@ -48,7 +48,8 @@ Decisions already made (from the intake):
    change — pick in build; the indicator must be visible without stealing
    focus). Optional soft blip on start/stop.
 2. Speak. Press the hotkey again to stop. (A silence timeout can auto-stop
-   after ~2s of no speech, and a hard cap at 5 minutes.)
+   after ~2s of no speech, and a hard cap at 5 minutes. A manual stop keeps
+   and transcribes the capture even below `speech_threshold`, down to 0.3 s.)
 3. Transcription runs on the 4060 with a prompt biased by the context snapshot
    taken at press time. Target: under ~2s for a 20-second note, model kept warm
    in the daemon.
@@ -370,7 +371,7 @@ URL. Optional later: tag captures `voice` so they're filterable.
 
 | Case | Handling |
 |---|---|
-| Silent clip / mic muted | VAD finds no speech → toast "nothing captured", discard, no preview |
+| Silent clip / mic muted | No speech detected → toast "nothing captured", discard, no preview. Manual stop keeps ≥0.3 s even below threshold |
 | STT error / CUDA unavailable | Fall back to CPU model; keep wav; Retry in preview |
 | Whisper mangles an identifier | Prompt bias + editable preview + per-repo glossary |
 | Focus changed between press and preview | Context is snapshotted at press; preview shows what was attached |
