@@ -367,6 +367,15 @@ or `none` only (`kdialog` is rejected by config validation). When no overlay
 binary is available, preview falls back to save-as-is. Desktop notifications
 are log-only for now.
 
+GPU transcription on Windows is optional. faster-whisper needs NVIDIA's CUDA
+runtime DLLs (`cublas64_12.dll`, `cudnn64_9.dll`), which CTranslate2 can't find
+in `site-packages` on its own — pushnote registers their directories with the
+loader when a non-CPU device loads. Install them into the venv with
+`uv pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` (or
+`pip install .[gpu-win]`); without them transcription falls back to CPU
+automatically. Set `PUSHNOTE_CUDA_DLL_DIRS` (`;`-separated) to point at the
+DLL directories if they live somewhere else.
+
 ## Privacy
 
 - Audio is captured, transcribed and deleted on the same machine; with

@@ -15,6 +15,14 @@ dependencies = [
 [project.scripts]
 pushnote = "pushnote.cli:main"
 
+[project.optional-dependencies]
+# CUDA runtime DLLs for faster-whisper/CTranslate2 on Windows (not needed on Linux).
+gpu-win = [
+    "nvidia-cublas-cu12; sys_platform == 'win32'",
+    "nvidia-cudnn-cu12; sys_platform == 'win32'",
+    "nvidia-cuda-nvrtc-cu12; sys_platform == 'win32'",
+]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

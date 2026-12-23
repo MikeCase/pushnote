@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
 import wave
@@ -25,6 +27,7 @@ from pushnote import (
     paths,
     probe,
     procutil,
+    stt as stt_mod,
 )
 from pushnote.audio import (
     AudioRecorder,
@@ -1701,3 +1704,210 @@ def test_resolve_input_device_logs_reasons(caplog):
     assert any("via WASAPI hostapi default endpoint" in m for m in messages)
     assert any("same device preferred over non-WASAPI" in m for m in messages)
     assert any("non-WASAPI device 3" in m and "no WASAPI match" in m for m in messages)
+
+
+# ---------------------------------------------------------------------------
+# CUDA DLL directories (Windows faster-whisper GPU)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cuda_state(monkeypatch):
+    from pushnote import cuda_dll
+
+    monkeypatch.setattr(cuda_dll, "_handles", [])
+    monkeypatch.setattr(cuda_dll, "_registered", [])
+    monkeypatch.delenv("PUSHNOTE_CUDA_DLL_DIRS", raising=False)
+    return cuda_dll
+
+
+def _fake_nvidia_tree(root, names=("cublas", "cudnn", "cuda_nvrtc")):
+    dirs = []
+    for name in names:
+        bin_dir = root / name / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / f"{name}.dll").write_bytes(b"dll")
+        dirs.append(bin_dir)
+    return dirs
+
+
+def test_cuda_dll_registers_existing_dirs_on_windows(
+    win, cuda_state, tmp_path, monkeypatch
+):
+    cuda_dll = cuda_state
+    root = tmp_path / "site-packages" / "nvidia"
+    expected = _fake_nvidia_tree(root, names=("cublas", "cudnn"))  # no nvrtc
+    monkeypatch.setattr(cuda_dll, "_nvidia_roots", lambda: [root])
+
+    calls = []
+    handles = []
+
+    def add_dll_directory(path):
+        calls.append(path)
+        handle = object()
+        handles.append(handle)
+        return handle
+
+    monkeypatch.setattr(
+        cuda_dll.os, "add_dll_directory", add_dll_directory, raising=False
+    )
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    result = cuda_dll.register_cuda_dll_dirs()
+
+    assert result == expected
+    assert calls == [str(d) for d in expected]
+    assert cuda_dll._handles == handles and len(handles) == 2
+    path_parts = os.environ["PATH"].split(os.pathsep)
+    assert path_parts[:2] == [str(d) for d in expected]
+    assert path_parts[-1] == "/usr/bin"
+
+    # Repeated calls are idempotent: no duplicate DLL registrations or PATH entries.
+    again = cuda_dll.register_cuda_dll_dirs()
+    assert again == expected
+    assert calls == [str(d) for d in expected]
+    assert os.environ["PATH"].split(os.pathsep)[:2] == [str(d) for d in expected]
+    assert os.environ["PATH"].count(str(expected[0])) == 1
+
+
+def test_cuda_dll_posix_is_noop(monkeypatch, cuda_state, tmp_path):
+    cuda_dll = cuda_state
+    monkeypatch.setattr(paths, "is_windows", lambda: False)
+    monkeypatch.setattr(cuda_dll.os, "name", "posix")
+    root = tmp_path / "nvidia"
+    _fake_nvidia_tree(root)
+    monkeypatch.setattr(cuda_dll, "_nvidia_roots", lambda: [root])
+
+    def boom(path):
+        raise AssertionError("add_dll_directory must not run on POSIX")
+
+    monkeypatch.setattr(cuda_dll.os, "add_dll_directory", boom, raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    assert cuda_dll.register_cuda_dll_dirs() == []
+    assert cuda_dll._handles == []
+    assert os.environ["PATH"] == "/usr/bin"
+
+
+def test_cuda_dll_missing_dirs_are_safe(win, cuda_state, tmp_path, monkeypatch):
+    cuda_dll = cuda_state
+    root = tmp_path / "nvidia"
+    root.mkdir()
+    monkeypatch.setattr(cuda_dll, "_nvidia_roots", lambda: [root, tmp_path / "nope"])
+    monkeypatch.setattr(
+        cuda_dll.os,
+        "add_dll_directory",
+        lambda p: (_ for _ in ()).throw(AssertionError("nothing to register")),
+        raising=False,
+    )
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    assert cuda_dll.register_cuda_dll_dirs() == []
+    assert os.environ["PATH"] == "/usr/bin"
+
+
+def test_cuda_dll_env_override(win, cuda_state, tmp_path, monkeypatch):
+    cuda_dll = cuda_state
+    explicit = tmp_path / "custom" / "bin"
+    explicit.mkdir(parents=True)
+    default_root = tmp_path / "site-packages" / "nvidia"
+    _fake_nvidia_tree(default_root)
+    monkeypatch.setattr(cuda_dll, "_nvidia_roots", lambda: [default_root])
+    monkeypatch.setenv(
+        "PUSHNOTE_CUDA_DLL_DIRS",
+        os.pathsep.join([str(explicit), str(tmp_path / "missing")]),
+    )
+    calls = []
+    monkeypatch.setattr(
+        cuda_dll.os,
+        "add_dll_directory",
+        lambda p: calls.append(p) or object(),
+        raising=False,
+    )
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    result = cuda_dll.register_cuda_dll_dirs()
+
+    assert result == [explicit]
+    assert calls == [str(explicit)]
+    assert os.environ["PATH"].split(os.pathsep)[:2] == [str(explicit), "/usr/bin"]
+
+
+def test_cuda_dll_add_dll_directory_failure_is_graceful(
+    win, cuda_state, tmp_path, monkeypatch, caplog
+):
+    cuda_dll = cuda_state
+    root = tmp_path / "nvidia"
+    expected = _fake_nvidia_tree(root)
+    monkeypatch.setattr(cuda_dll, "_nvidia_roots", lambda: [root])
+    monkeypatch.setattr(
+        cuda_dll.os,
+        "add_dll_directory",
+        lambda p: (_ for _ in ()).throw(OSError("access denied")),
+        raising=False,
+    )
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    with caplog.at_level(logging.WARNING):
+        result = cuda_dll.register_cuda_dll_dirs()
+
+    assert result == expected
+    assert cuda_dll._handles == []
+    assert any(
+        "could not register CUDA DLL directory" in r.getMessage()
+        for r in caplog.records
+    )
+    # PATH is still prepended as a fallback.
+    assert os.environ["PATH"].split(os.pathsep)[:3] == [str(d) for d in expected]
+
+
+def test_cuda_dll_nvidia_roots_from_site_packages(cuda_state, tmp_path, monkeypatch):
+    cuda_dll = cuda_state
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    monkeypatch.setattr(
+        sysconfig, "get_paths", lambda: {"purelib": str(site), "platlib": str(site)}
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "ctranslate2",
+        SimpleNamespace(__file__=str(site / "ctranslate2" / "__init__.py")),
+    )
+
+    roots = cuda_dll._nvidia_roots()
+
+    assert roots == [site / "nvidia"]
+
+
+def test_stt_load_registers_cuda_dll_dirs_for_gpu_only(win, monkeypatch):
+    from pushnote.config import STTConfig
+    from pushnote.stt import SttEngine
+
+    events = []
+
+    def fake_register(logger=None):
+        events.append("register")
+        return []
+
+    class FakeWhisperModel:
+        def __init__(self, model, device, compute_type):
+            events.append(("load", model, device, compute_type))
+
+    fake_mod = SimpleNamespace(WhisperModel=FakeWhisperModel)
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake_mod)
+    monkeypatch.setattr(stt_mod, "register_cuda_dll_dirs", fake_register)
+
+    engine = SttEngine(
+        STTConfig(model="large-v3-turbo", device="cuda", compute_type="float16")
+    )
+    engine._load("cuda", "float16")
+    assert events == ["register", ("load", "large-v3-turbo", "cuda", "float16")]
+
+    events.clear()
+    engine._load("cpu", "int8")
+    assert events == [("load", "large-v3-turbo", "cpu", "int8")]
+
+    # A fresh engine (config reload / stt_restarted) re-runs DLL registration.
+    events.clear()
+    SttEngine(STTConfig(device="auto", compute_type="float16"))._load("auto", "float16")
+    assert events[0] == "register"

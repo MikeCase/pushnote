@@ -107,6 +107,10 @@ with a cheap regex.
 - **Engine:** `faster-whisper` (CTranslate2) on CUDA, `float16`, model
   `large-v3-turbo` (fallback `distil-large-v3` or CPU `small` if CUDA misbehaves).
   The model stays loaded in the daemon — cold load is the only slow part.
+  On Windows the `nvidia-*-cu12` wheel DLL dirs (`cublas`, `cudnn`,
+  `cuda_nvrtc`) are registered with `os.add_dll_directory` + `PATH` before
+  loading for a non-CPU device (`src/pushnote/cuda_dll.py`); `gpu-win` extra
+  in `pyproject.toml`, CPU fallback unchanged.
 - **Audio path:** capture 16 kHz mono s16 from the configured PipeWire source
   via `pw-record` (verified in M0 — see below). Buffer in memory to a temp WAV
   in `$XDG_RUNTIME_DIR/pushnote/`.
