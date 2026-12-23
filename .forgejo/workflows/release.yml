@@ -121,6 +121,11 @@ jobs:
             TAG="v$VERSION"
           fi
           echo "publishing $TAG to $SERVER/$REPO"
+          NOTES="docs/release-notes/${TAG}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "missing release notes: $NOTES (write a short user-facing summary before tagging)" >&2
+            exit 1
+          fi
           API="$SERVER/api/v1/repos/$REPO"
           AUTH=(-H "Authorization: token $TOKEN")
 
@@ -129,13 +134,14 @@ jobs:
             ID=$(python3 -c 'import json; print(json.load(open("/tmp/release.json"))["id"])')
             echo "found existing release id=$ID"
           else
-            BODY=$(python3 - "$TAG" <<'PY'
-          import json, sys
+            BODY=$(python3 - "$TAG" "$NOTES" <<'PY'
+          import json, pathlib, sys
           tag = sys.argv[1]
+          body = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8")
           print(json.dumps({
               "tag_name": tag,
               "name": f"Pushnote {tag}",
-              "body": f"Pushnote {tag}",
+              "body": body,
               "draft": False,
               "prerelease": False,
           }))

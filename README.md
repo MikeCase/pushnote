@@ -536,6 +536,7 @@ cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
 - `spikes/` — M0 STT spike and M3 Anchor smoke script.
 - `browser-extension/` — companion extension that reports the active tab URL.
 - `docs/plugins.md` — guide to writing a sink plugin.
+- `docs/release-notes/` — short user-facing release notes, one file per tag; the release workflow publishes them as the release body.
 - `docs/android.md` — plan for the standalone Android app (not built yet).
 - `examples/plugins/` — working example plugin.
 - `site/` — the landing page (GitHub Pages via `.github/workflows/pages.yml`).

@@ -94,12 +94,24 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      - name: Verify release notes
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          NOTES="docs/release-notes/${TAG}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "missing release notes: $NOTES (write a short user-facing summary before tagging)" >&2
+            exit 1
+          fi
+          echo "using $NOTES"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
           name: Pushnote ${{ steps.tag.outputs.tag }}
-          generate_release_notes: true
+          body_path: docs/release-notes/${{ steps.tag.outputs.tag }}.md
           files: |
             dist/pushnote-linux-x86_64.tar.gz
             dist/pushnote_*_amd64.deb
@@ -234,6 +246,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
+          body_path: docs/release-notes/${{ steps.tag.outputs.tag }}.md
           files: |
             dist/pushnote-windows-x86_64.zip
             dist/Pushnote-Setup-*.exe
