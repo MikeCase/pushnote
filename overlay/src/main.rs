@@ -527,6 +527,7 @@ fn main() {
         }
     };
     let _ = PREVIEW.set(preview);
+    rune::set_app_id("pushnote-overlay");
 
     rune::run_windows_with(RunOptions { accessory: false }, |_displays| {
         let size = view::window_size();

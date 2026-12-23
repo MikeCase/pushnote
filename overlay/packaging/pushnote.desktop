@@ -12,3 +12,4 @@ Categories=Utility;AudioVideo;Office;
 Keywords=notes;voice;dictation;speech;pushnote;
 StartupNotify=false
 SingleMainWindow=true
+StartupWMClass=pushnote

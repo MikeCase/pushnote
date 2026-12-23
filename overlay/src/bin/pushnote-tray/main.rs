@@ -305,6 +305,8 @@ fn main() {
     if let Err(err) = rune::set_app_icon(model::APP_ICON_PNG.to_vec()) {
         eprintln!("pushnote-tray: couldn't set the window icon: {err}");
     }
+    // X11 WM_CLASS / Wayland app_id for the Settings window (Rune defaults to "rune").
+    rune::set_app_id("pushnote");
     let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
     // The global shortcut listener: it owns the native grab (X11 connection or Win32 hotkey
     // registration) and reports its state through the jobs channel. Fixture runs never touch it.

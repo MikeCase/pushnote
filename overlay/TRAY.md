@@ -361,6 +361,7 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
 
 ## Notes
 
+- On Linux the tray calls `rune::set_app_id("pushnote")` before `run`, so the Settings window reports X11 `WM_CLASS` / Wayland `app_id` `pushnote` (matching the `.desktop` entry's `StartupWMClass` and Pushnote's context capture); the overlay uses `pushnote-overlay`.
 - On X11 Rune logs `transparency unavailable for overlay pushnote-recording; drawing it
   opaque` at startup; the pill still renders as a rounded capsule with its shadow (verified in
   a live KWin session). On Windows 11 the pill renders with real transparency and click-through
