@@ -20,6 +20,7 @@ from typing import Callable
 from .. import paths
 from ..formatter import SUFFIX_FIELDS, render_bullet
 from ..note import Note
+from ..procutil import no_window_kwargs
 from .base import Receipt, SinkError
 from .registry import register
 
@@ -51,6 +52,7 @@ def _subprocess_runner(argv: list[str], timeout: float) -> CliResult:
         text=True,
         timeout=timeout,
         check=False,
+        **no_window_kwargs(),
     )
     return CliResult(cp.returncode, cp.stdout, cp.stderr)
 

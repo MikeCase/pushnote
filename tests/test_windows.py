@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import logging
 import socket
+import subprocess
 import sys
 import threading
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -21,6 +24,7 @@ from pushnote import (
     notifier as notifier_mod,
     paths,
     probe,
+    procutil,
 )
 from pushnote.audio import (
     AudioRecorder,
@@ -36,8 +40,10 @@ from pushnote.config import validate_config_dict, default_keep_dir
 from pushnote.context import Context
 from pushnote.daemon import Daemon
 from pushnote.notifier import Notifier, PreviewResult, resolve_overlay_bin
+from pushnote.note import Note
 from pushnote.sinks import SinkError
 from pushnote.sinks import command as command_mod
+from pushnote.sinks import notecraft as notecraft_mod
 from pushnote.sinks.command import CommandSink
 
 
@@ -438,8 +444,12 @@ def test_resolve_input_device_default_without_name_uses_wasapi_hostapi_default()
         ("Steam", 5, True),
         ("Realtek", 7, False),
         ("6", 6, True),
-        ("1", 1, False),
-        ("4", 4, False),
+        # A non-WASAPI index/name matching a WASAPI twin is upgraded.
+        ("1", 6, True),
+        ("4", 6, True),
+        # Non-WASAPI devices without a WASAPI twin stay selectable.
+        ("3", 3, False),
+        ("7", 7, False),
     ],
 )
 def test_resolve_input_device_source_selection(source, index, is_wasapi):
@@ -785,8 +795,12 @@ def test_sounddevice_44k_mono_native_rate_resample(tmp_path):
         ("6", 6, 48000, 2, 4800),
         ("Arctis", 6, 48000, 2, 4800),
         ("Steam", 5, 44100, 1, 4410),
-        ("1", 1, 44100, 1, 4410),
-        ("4", 4, 44100, 1, 4410),
+        # Explicit legacy MME/DS index (e.g. source="1") upgrades to WASAPI 6.
+        ("1", 6, 48000, 2, 4800),
+        ("4", 6, 48000, 2, 4800),
+        # Non-WASAPI with no WASAPI twin keeps its native format.
+        ("3", 3, 44100, 2, 4410),
+        ("7", 7, 44100, 2, 4410),
     ],
 )
 def test_sounddevice_record_uses_configured_source(
@@ -1059,6 +1073,8 @@ def test_default_input_name_windows_resolves_wasapi_device(win, monkeypatch):
     sd3 = FakeSD(devices=[])
     monkeypatch.setattr(probe, "_sounddevice_module", lambda: sd3)
     assert probe.default_input_name() == ""
+
+
 # ---------------------------------------------------------------------------
 # context: Windows window/terminal/browser helpers
 # ---------------------------------------------------------------------------
@@ -1307,6 +1323,11 @@ def test_windows_take_snapshot_chain(win, monkeypatch):
 def test_windows_snapshot_terminal_git_context(win, monkeypatch, tmp_path):
     import subprocess
 
+    if sys.platform != "win32":
+        # Simulated win32 on Linux: CREATE_NO_WINDOW is not valid for real
+        # subprocess.run here, so drop the flag for this live-git test.
+        monkeypatch.setattr(context_mod, "no_window_kwargs", lambda: {})
+
     repo = tmp_path / "myrepo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "work"], cwd=repo, check=True)
@@ -1492,3 +1513,153 @@ def test_command_sink_windows_splitting(win):
     with pytest.raises(SinkError) as excinfo:
         CommandSink(command='echo "unclosed')
     assert excinfo.value.retryable is False
+
+
+# ---------------------------------------------------------------------------
+# hidden-subprocess flags (pythonw daemon must not flash console windows)
+# ---------------------------------------------------------------------------
+
+
+def _expected_no_window_flag() -> int:
+    return int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+
+
+def test_no_window_kwargs_platform(monkeypatch):
+    monkeypatch.setattr(paths, "is_windows", lambda: True)
+    assert procutil.no_window_kwargs() == {"creationflags": _expected_no_window_flag()}
+    monkeypatch.setattr(paths, "is_windows", lambda: False)
+    assert procutil.no_window_kwargs() == {}
+
+
+def test_terminate_process_tree_taskkill_gets_no_window(win, monkeypatch):
+    calls = []
+
+    class FakeProc:
+        pid = 4321
+        killed = False
+
+        def kill(self):
+            self.killed = True
+
+    proc_obj = FakeProc()
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(procutil.subprocess, "run", fake_run)
+    procutil.terminate_process_tree(proc_obj)
+    assert calls[0][0] == ["taskkill", "/T", "/F", "/PID", "4321"]
+    assert calls[0][1]["creationflags"] == _expected_no_window_flag()
+    assert proc_obj.killed
+
+
+def test_context_run_gets_no_window_on_windows(win, monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="main\n")
+
+    monkeypatch.setattr(context_mod.subprocess, "run", fake_run)
+    assert (
+        context_mod._run(["git", "-C", ".", "rev-parse", "--abbrev-ref", "HEAD"])
+        == "main\n"
+    )
+    assert captured["cmd"][:3] == ["git", "-C", "."]
+    assert captured["kwargs"]["creationflags"] == _expected_no_window_flag()
+
+
+def test_context_run_has_no_creationflags_on_posix(monkeypatch):
+    captured = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="ok\n")
+
+    monkeypatch.setattr(paths, "is_windows", lambda: False)
+    monkeypatch.setattr(context_mod.subprocess, "run", fake_run)
+    assert context_mod._run(["git", "status"]) == "ok\n"
+    assert "creationflags" not in captured["kwargs"]
+
+
+def test_command_sink_popen_gets_no_window(win, monkeypatch):
+    captured = {}
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured["argv"] = argv
+            captured["kwargs"] = kwargs
+            self.returncode = 0
+
+        def communicate(self, input=None, timeout=None):  # noqa: A002
+            return "", ""
+
+    monkeypatch.setattr(command_mod.subprocess, "Popen", FakePopen)
+    sink = CommandSink(command="my-tool")
+    receipt = sink.add_note(
+        Note(
+            id="n1",
+            created_at=datetime(2026, 12, 22, 14, 32),
+            text="x",
+            context=Context(),
+        )
+    )
+    assert receipt.id == "n1"
+    assert captured["kwargs"]["creationflags"] == _expected_no_window_flag()
+
+
+def test_notecraft_runner_gets_no_window(win, monkeypatch):
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
+    result = notecraft_mod._subprocess_runner(["notecraft-cli", "tree"], 2.0)
+    assert result.returncode == 0
+    assert captured["argv"] == ["notecraft-cli", "tree"]
+    assert captured["kwargs"]["creationflags"] == _expected_no_window_flag()
+
+
+def test_notifier_popup_popen_gets_no_window(win, monkeypatch):
+    captured = []
+
+    class FakePopen:
+        def __init__(self, argv, **kwargs):
+            captured.append((argv, kwargs))
+
+    monkeypatch.setattr(notifier_mod.subprocess, "Popen", FakePopen)
+    n = Notifier(PreviewConfig(mode="auto"))
+    n.gdbus = "/usr/bin/gdbus"
+    n.kdialog = "/usr/bin/kdialog"
+    n.notify_send = "/usr/bin/notify-send"
+    n.popup("hello", seconds=2)
+    assert captured[0][0][0] == "/usr/bin/gdbus"
+    assert captured[0][1]["creationflags"] == _expected_no_window_flag()
+
+
+def test_resolve_input_device_logs_reasons(caplog):
+    with caplog.at_level(logging.INFO):
+        resolve_input_device(
+            WINDOWS_DEVICES,
+            "",
+            hostapis=WINDOWS_HOSTAPIS,
+            default_name=WINDOWS_DEFAULT_INPUT["name"],
+        )
+        resolve_input_device(
+            WINDOWS_DEVICES,
+            "",
+            hostapis=WINDOWS_HOSTAPIS,
+            default_name="Some Unmatched Default Mic",
+        )
+        resolve_input_device(WINDOWS_DEVICES, "1", hostapis=WINDOWS_HOSTAPIS)
+        resolve_input_device(WINDOWS_DEVICES, "3", hostapis=WINDOWS_HOSTAPIS)
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("matched default input name" in m and "WASAPI" in m for m in messages)
+    assert any("via WASAPI hostapi default endpoint" in m for m in messages)
+    assert any("same device preferred over non-WASAPI" in m for m in messages)
+    assert any("non-WASAPI device 3" in m and "no WASAPI match" in m for m in messages)

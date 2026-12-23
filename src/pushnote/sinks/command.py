@@ -9,7 +9,7 @@ import subprocess
 
 from .. import paths
 from ..note import Note
-from ..procutil import terminate_process_tree
+from ..procutil import no_window_kwargs, terminate_process_tree
 from .base import Receipt, SinkError
 from .payload import note_payload
 from .registry import register
@@ -141,6 +141,7 @@ class CommandSink:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                **no_window_kwargs(),
             )
         except FileNotFoundError as exc:
             raise SinkError(

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import paths
+from .procutil import no_window_kwargs
 
 log = logging.getLogger("pushnote.context")
 
@@ -114,6 +115,7 @@ def _run(cmd: list[str], timeout: float = 1.0) -> str | None:
             text=True,
             timeout=timeout,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -770,6 +772,7 @@ def _read_primary_xsel(timeout_ms: int = 300) -> str:
             capture_output=True,
             timeout=1.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""

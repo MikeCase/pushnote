@@ -16,10 +16,13 @@ import numpy as np
 
 from . import paths
 from .config import AudioConfig
+from .procutil import no_window_kwargs
 
 RATE = 16000
 BLOCK_BYTES = 3200  # 1600 samples = 0.1s of s16 mono
 BLOCK_FRAMES = RATE // 10  # 1600 frames = 0.1s at 16 kHz
+
+log = logging.getLogger("pushnote.audio")
 
 
 @dataclass
@@ -139,6 +142,7 @@ class PwRecordRecorder:
                 self.command(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                **no_window_kwargs(),
             )
         except OSError as exc:
             self.log.warning("failed to launch pw-record: %s", exc)
@@ -402,31 +406,98 @@ def resolve_input_device(
             if default_name:
                 match = best_device_match(wasapi, default_name)
                 if match is not None:
+                    log.info(
+                        "audio source default -> WASAPI device %d %r (%s) "
+                        "matched default input name %r",
+                        match.index,
+                        match.label,
+                        match.hostapi,
+                        default_name,
+                    )
                     return match, None
             default_idx = _wasapi_hostapi_default_index(hostapi_list)
             if default_idx is not None:
                 for dev in wasapi:
                     if dev.index == default_idx:
+                        log.info(
+                            "audio source default -> WASAPI device %d %r (%s) "
+                            "via WASAPI hostapi default endpoint "
+                            "(default name %r not matched)",
+                            dev.index,
+                            dev.label,
+                            dev.hostapi,
+                            default_name,
+                        )
                         return dev, None
+            log.info(
+                "audio source default -> first WASAPI device %d %r (%s)",
+                wasapi[0].index,
+                wasapi[0].label,
+                wasapi[0].hostapi,
+            )
             return wasapi[0], None
         if default_name:
             match = best_device_match(infos, default_name)
             if match is not None:
+                log.info(
+                    "no WASAPI input available; audio source default -> "
+                    "non-WASAPI device %d %r (%s) matched default name %r",
+                    match.index,
+                    match.label,
+                    match.hostapi or "unknown hostapi",
+                    default_name,
+                )
                 return match, None
+        log.info(
+            "no WASAPI input available; audio source default -> first input "
+            "device %d %r (%s)",
+            infos[0].index,
+            infos[0].label,
+            infos[0].hostapi or "unknown hostapi",
+        )
         return infos[0], None
 
     if source.isdigit():
         index = int(source)
         if index < 0 or index >= len(items):
             return None, f"audio source {source!r} is out of range"
-        for dev in infos:
-            if dev.index == index:
-                return dev, None
-        return None, f"audio source {source!r} is not an input device"
+        chosen = next((dev for dev in infos if dev.index == index), None)
+        if chosen is None:
+            return None, f"audio source {source!r} is not an input device"
+        if not chosen.is_wasapi and wasapi:
+            twin = best_device_match(wasapi, chosen.label)
+            if twin is not None:
+                log.info(
+                    "audio source index %r (%r, %s) -> WASAPI device %d %r "
+                    "(same device preferred over non-WASAPI)",
+                    source,
+                    chosen.label,
+                    chosen.hostapi or "unknown hostapi",
+                    twin.index,
+                    twin.label,
+                )
+                return twin, None
+            log.info(
+                "audio source index %r -> non-WASAPI device %d %r (%s) "
+                "(no WASAPI match)",
+                source,
+                chosen.index,
+                chosen.label,
+                chosen.hostapi or "unknown hostapi",
+            )
+        return chosen, None
 
     for pool in (wasapi, infos):
         match = best_device_match(pool, source)
         if match is not None:
+            log.info(
+                "audio source %r -> %sdevice %d %r (%s)",
+                source,
+                "WASAPI " if match.is_wasapi else "non-WASAPI ",
+                match.index,
+                match.label,
+                match.hostapi or "unknown hostapi",
+            )
             return match, None
     available = ", ".join(
         f"{dev.index}: {dev.label}" + (" [WASAPI]" if dev.is_wasapi else "")

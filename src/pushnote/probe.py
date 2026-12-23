@@ -15,6 +15,7 @@ from .audio import (
     query_hostapis,
     resolve_input_device,
 )
+from .procutil import no_window_kwargs
 
 log = logging.getLogger("pushnote.probe")
 
@@ -62,16 +63,20 @@ def _with_configured_windows(
         return sources
     if any(item.get("id") == raw for item in sources):
         return sources
+    if not raw.isdigit():
+        raw_norm = normalize_device_name(raw)
+        if any(
+            normalize_device_name(item.get("label", "")) == raw_norm for item in sources
+        ):
+            return sources
     chosen, _error = resolve_input_device(devices, raw, hostapis=hostapis)
     if chosen is not None:
-        if any(item.get("id") == str(chosen.index) for item in sources):
-            return sources
         label = chosen.label
         if any(
             normalize_device_name(item.get("label", "")) == normalize_device_name(label)
             for item in sources
         ):
-            label = f"{label} (#{chosen.index})"
+            label = f"{label} (#{raw})"
         return sources + [{"id": raw, "label": label}]
     # Unknown/custom source string: keep it visible so settings can show it.
     return sources + [{"id": raw, "label": raw}]
@@ -199,6 +204,7 @@ def list_audio_sources(
             text=True,
             timeout=timeout,
             check=False,
+            **no_window_kwargs(),
         )
         if cp.returncode == 0 and cp.stdout.strip():
             parsed = parse_pactl_json(cp.stdout, configured)
@@ -214,6 +220,7 @@ def list_audio_sources(
             text=True,
             timeout=timeout,
             check=False,
+            **no_window_kwargs(),
         )
         if cp.returncode == 0 and cp.stdout.strip():
             return parse_pactl_text(cp.stdout, configured)

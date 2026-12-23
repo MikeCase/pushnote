@@ -19,6 +19,7 @@ import re
 import subprocess
 
 from . import paths
+from .procutil import no_window_kwargs
 
 log = logging.getLogger("pushnote.focus")
 
@@ -52,6 +53,7 @@ def capture_active_window(timeout: float = 1.0) -> str | None:
             text=True,
             timeout=timeout,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         log.debug("xprop active window failed: %s", exc)

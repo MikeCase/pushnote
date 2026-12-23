@@ -17,6 +17,7 @@ from . import __version__, ipc, paths
 from .config import ConfigError, load_config
 from .daemon import Daemon
 from .log import setup_logging
+from .procutil import no_window_kwargs
 
 
 def _print_ipc_error(cmd: str, exc: Exception) -> None:
@@ -268,6 +269,7 @@ def _tool_version(path: str) -> str:
             text=True,
             timeout=1.0,
             check=False,
+            **no_window_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -301,6 +303,7 @@ def _default_source() -> str:
                 text=True,
                 timeout=1.0,
                 check=False,
+                **no_window_kwargs(),
             )
             if cp.returncode == 0 and cp.stdout.strip():
                 return cp.stdout.strip()
@@ -314,6 +317,7 @@ def _default_source() -> str:
                 text=True,
                 timeout=1.0,
                 check=False,
+                **no_window_kwargs(),
             )
             if cp.returncode == 0:
                 in_sources = False

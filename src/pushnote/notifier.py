@@ -16,7 +16,7 @@ from . import focus, paths
 from .config import PreviewConfig
 from .context import Context
 from .formatter import context_chips
-from .procutil import terminate_process_tree
+from .procutil import no_window_kwargs, terminate_process_tree
 
 log = logging.getLogger("pushnote.notifier")
 
@@ -190,6 +190,7 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
                 )
             elif self.kdialog:
                 subprocess.Popen(
@@ -205,6 +206,7 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
                 )
             elif self.notify_send:
                 subprocess.Popen(
@@ -221,6 +223,7 @@ class Notifier:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=True,
+                    **no_window_kwargs(),
                 )
             elif paths.is_windows():
                 log.debug(
@@ -312,6 +315,7 @@ class Notifier:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 text=True,
+                **no_window_kwargs(),
             )
         except OSError as exc:
             log.warning("failed to launch kdialog: %s; saving as-is", exc)
@@ -428,6 +432,7 @@ class Notifier:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     text=True,
+                    **no_window_kwargs(),
                 )
             except OSError as exc:
                 log.warning(
