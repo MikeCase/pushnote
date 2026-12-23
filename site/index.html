@@ -9,12 +9,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pushnote — say the note, it lands in your notes app</title>
-  <meta name="description" content="A push-to-talk scratchpad for Linux. Press Meta+Alt+N, speak, hit Enter: the note lands in your notes app as a dated bullet tagged with the repo, branch, file and window you were looking at.">
+  <meta name="description" content="A push-to-talk scratchpad for Linux and Windows. Press Meta+Alt+N, speak, hit Enter: the note lands in your notes app as a dated bullet tagged with the repo, branch, file and window you were looking at.">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#0f0d0a">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Pushnote — say the note, it lands in your notes app">
-  <meta property="og:description" content="A push-to-talk scratchpad for Linux: local transcription, a small editable preview card, and a dated bullet in the notes app you already use.">
+  <meta property="og:description" content="A push-to-talk scratchpad for Linux and Windows: local transcription, a small editable preview card, and a dated bullet in the notes app you already use.">
   <meta property="og:url" content="https://mikecase.github.io/pushnote/">
   <meta property="og:image" content="https://mikecase.github.io/pushnote/assets/icons/pushnote-256.png">
   <meta name="twitter:card" content="summary">
@@ -64,7 +64,7 @@
           <h1>Say the note.<br>It lands in your<br>notes app.</h1>
 
           <p class="hero__lead">
-            Press <kbd>Meta+Alt+N</kbd>, say the thought, check the transcript, hit Enter.
+            Press <kbd>Meta+Alt+N</kbd> (<kbd>Win+Alt+N</kbd> on Windows), say the thought, check the transcript, hit Enter.
             Pushnote drops it into the notes app you already use as a dated bullet, tagged
             with the repo, branch, file and window you were looking at.
           </p>
@@ -77,6 +77,7 @@
           <ul class="hero__meta">
             <li>Local transcription</li>
             <li>Linux · X11</li>
+            <li>Windows 10/11 · beta</li>
             <li>Open source</li>
             <li>No account</li>
           </ul>
@@ -135,13 +136,13 @@
                 </div>
 
                 <!-- The preview overlay card (see overlay/src/view.rs) -->
-                <div class="card-mock" role="img" aria-label="Mockup of the Pushnote preview card over a code editor. A lit tally dot and the label Voice note sit beside a destination pill reading Notecraft. The transcript — 'Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.' — is selected in amber. Below it are context chips: pushnote, repo pushnote, branch main, file outbox.py, app Code. The footer shows Enter save, Esc discard, Ctrl R re-record, Ctrl D destination, plus Discard and Save buttons.">
+                <div class="card-mock" role="img" aria-label="Mockup of the Pushnote preview card over a code editor. A lit tally dot and the label Voice note sit beside a destination pill reading Markdown folder. The transcript — 'Check the reconnect backoff in the proxy client, it's probably too short for the VPN case.' — is selected in amber. Below it are context chips: pushnote, repo pushnote, branch main, file outbox.py, app Code. The footer shows Enter save, Esc discard, Ctrl R re-record, Ctrl D destination, plus Discard and Save buttons.">
                   <div class="card-mock__head">
                     <span class="tally"><span class="tally__dot"></span></span>
                     <span class="card-mock__eyebrow">Voice note</span>
                     <span class="dest">
                       <span class="dest__arrow" aria-hidden="true">→</span>
-                      <span class="dest__label">Notecraft</span>
+                      <span class="dest__label">Markdown folder</span>
                       <svg class="dest__chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M 4 6.25 L 8 10.25 L 12 6.25" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>
                     </span>
                   </div>
@@ -234,7 +235,7 @@
               <span class="step__num">01</span>
               <div>
                 <h3>Press <kbd>Meta+Alt+N</kbd> anywhere</h3>
-                <p>The recording pill appears, the mic opens from PipeWire, and a snapshot of the active window, repo, branch and file is taken at that instant.</p>
+                <p>The recording pill appears, the mic opens (PipeWire on Linux, WASAPI on Windows), and a snapshot of the active window, repo, branch and file is taken at that instant.</p>
               </div>
             </li>
             <li class="step">
@@ -248,14 +249,14 @@
               <span class="step__num">03</span>
               <div>
                 <h3>Transcribe locally</h3>
-                <p><code class="inline">faster-whisper</code> runs <code class="inline">large-v3-turbo</code> on CUDA with a CPU fallback, warm in the daemon. A short note takes about 0.5–1 s, biased with the repo, branch, filename and any glossary terms.</p>
+                <p><code class="inline">faster-whisper</code> runs <code class="inline">large-v3-turbo</code> on CUDA when available, with a CPU fallback, warm in the daemon. A short note takes about 0.5–1 s, biased with the repo, branch, filename and any glossary terms.</p>
               </div>
             </li>
             <li class="step">
               <span class="step__num">04</span>
               <div>
                 <h3>Check the card</h3>
-                <p>The preview overlay opens with the transcript editable and pre-selected, the context chips, and the destination (<code class="inline">→ Notecraft ⌄</code>). <kbd>Enter</kbd> saves, <kbd>Esc</kbd> discards, <kbd>Ctrl</kbd> <kbd>R</kbd> re-records, and <kbd>Ctrl</kbd> <kbd>D</kbd> or the pill switches the app for this note. Leave it 30 s and the text auto-saves as-is.</p>
+                <p>The preview overlay opens with the transcript editable and pre-selected, the context chips, and the destination (<code class="inline">→ Markdown folder ⌄</code> on a fresh install). <kbd>Enter</kbd> saves, <kbd>Esc</kbd> discards, <kbd>Ctrl</kbd> <kbd>R</kbd> re-records, and <kbd>Ctrl</kbd> <kbd>D</kbd> or the pill switches the app for this note. Leave it 30 s and the text auto-saves as-is.</p>
               </div>
             </li>
             <li class="step">
@@ -286,7 +287,7 @@
           <dl class="sources">
             <div class="sources__row">
               <dt>window</dt>
-              <dd>The active app and window title, read from <code class="inline">WM_CLASS</code> and <code class="inline">_NET_WM_NAME</code> on X11.</dd>
+              <dd>The active app and window title — <code class="inline">WM_CLASS</code> and <code class="inline">_NET_WM_NAME</code> on X11, the foreground window and process name on Windows.</dd>
             </div>
             <div class="sources__row">
               <dt>terminal</dt>
@@ -298,7 +299,7 @@
             </div>
             <div class="sources__row">
               <dt>selection</dt>
-              <dd>Whatever text is selected in the focused window at hotkey time (mouse or keyboard, from X11 PRIMARY) — a chip in the card and a blockquote under the bullet.</dd>
+              <dd>Whatever text is selected in the focused window at hotkey time (mouse or keyboard, from X11 PRIMARY) — a chip in the card and a blockquote under the bullet. Linux/X11 only for now.</dd>
             </div>
             <div class="sources__row">
               <dt>browser url</dt>
@@ -339,7 +340,9 @@
           <h2>Works with the notes apps you already have.</h2>
           <p class="lead lead--sm">
             A sink is one place notes can go. Pushnote ships five types and can load more as
-            Python plugins; every enabled app shows up in the overlay's destination picker.
+            Python plugins. A fresh install starts with one: the Markdown / Obsidian folder at
+            <code class="inline">~/notes/daily</code>; add the rest when you want them. Every enabled
+            app shows up in the overlay's destination picker.
           </p>
         </div>
 
@@ -400,7 +403,7 @@
               <span class="sink-card__tag">python file</span>
             </header>
             <h3>Your own sink</h3>
-            <p>Drop a Python file in <code class="inline">~/.config/pushnote/plugins/</code>. It registers a type with a field schema; Settings draws the form and <strong>Add notes app</strong> offers it. Field types: text, number, bool, choice.</p>
+            <p>Drop a Python file in <code class="inline">~/.config/pushnote/plugins/</code> (or <code class="inline">%APPDATA%\pushnote\plugins</code> on Windows). It registers a type with a field schema; Settings draws the form and <strong>Add notes app</strong> offers it. Field types: text, number, bool, choice.</p>
             <footer class="sink-card__foot"><span>API</span> <a href="#extend">@register(fields=[…]) →</a></footer>
           </article>
         </div>
@@ -412,7 +415,7 @@
           </div>
           <div>
             <h3>The picker follows your config.</h3>
-            <p>Only enabled apps appear in the overlay, default first. Add one in <span class="nowrap">Settings → Notes apps</span>: pick a type, fill in its fields, and it is available on the next note.</p>
+            <p>Only enabled apps appear in the overlay, default first — on a fresh install that's just the Markdown folder. Add one in <span class="nowrap">Settings → Notes apps</span>: pick a type, fill in its fields, and it is available on the next note.</p>
           </div>
         </div>
       </div>
@@ -446,7 +449,7 @@
 
           <div class="feature">
             <h3>Settings edits the live config</h3>
-            <p>Hotkey (record it right there), notes apps and their fields, audio source and speech threshold (with a slider), the recordings folder, speech-to-text model (with download) and device, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
+            <p>Hotkey (record it right there; the default <code class="inline">Meta+Alt+N</code> is <code class="inline">Win+Alt+N</code> on Windows, registered by the tray), notes apps and their fields, audio source and speech threshold (with a slider), the recordings folder, speech-to-text model (with download) and device, preview mode and outbox retries. <strong>Add notes app</strong> opens a chooser built from the daemon's schema — built-in types plus any plugins — pre-filled with that type's defaults. <kbd>Ctrl</kbd><kbd>S</kbd> saves, <kbd>Esc</kbd> closes.</p>
           </div>
         </div>
 
@@ -455,7 +458,7 @@
             <div class="shot__frame">
               <img src="./assets/img/settings-notes-apps.png" width="1640" height="1440" loading="lazy" decoding="async" alt="The Pushnote Settings window on the Notes apps pane: a sidebar with Notes apps, Audio, Speech to text and Preview &amp; outbox; a Notecraft card marked Default with fields for notebook, section, notebooks folder and page format; and an Anchor card below with Server URL.">
             </div>
-            <figcaption class="caption">Settings → Notes apps. Every card and field is rendered from <code>meta.sink_types</code> and your <code>config.sinks</code>; nothing about the app types is hard-coded.</figcaption>
+            <figcaption class="caption">Settings → Notes apps after adding Notecraft and Anchor to the Markdown folder a fresh install starts with (Notecraft is set as default here). Every card and field is rendered from <code>meta.sink_types</code> and your <code>config.sinks</code>; nothing about the app types is hard-coded.</figcaption>
           </figure>
         </div>
       </div>
@@ -472,11 +475,11 @@
             instance, if you turn it on. No cloud, no account, no telemetry.
           </p>
 
-          <div class="flow" role="img" aria-label="Data flow: microphone, pw-record, faster-whisper locally, then the preview card, SQLite outbox and your notes app. An optional branch leads to your own Anchor server only if you enable it.">
+          <div class="flow" role="img" aria-label="Data flow: microphone, pw-record on Linux or WASAPI on Windows, faster-whisper locally, then the preview card, SQLite outbox and your notes app. An optional branch leads to your own Anchor server only if you enable it.">
             <span class="flow__row">
               <span class="flow__node">mic</span>
               <span class="flow__arrow" aria-hidden="true">→</span>
-              <span class="flow__node">pw-record</span>
+              <span class="flow__node">pw-record / WASAPI</span>
               <span class="flow__arrow" aria-hidden="true">→</span>
               <span class="flow__node flow__node--amber">faster-whisper · local</span>
             </span>
@@ -495,7 +498,7 @@
           <dl class="ledger">
             <div class="ledger__row">
               <dt>Audio</dt>
-              <dd>Captured from PipeWire, transcribed on the same machine, and the temp WAV is deleted after a save. Set <code class="inline">keep_audio = true</code> and it moves to <code class="inline">~/.local/share/pushnote/audio</code> instead.</dd>
+              <dd>Captured from PipeWire on Linux or WASAPI on Windows, transcribed on the same machine, and the temp WAV is deleted after a save. Set <code class="inline">keep_audio = true</code> and it moves to <code class="inline">~/.local/share/pushnote/audio</code> (<code class="inline">%LOCALAPPDATA%\pushnote\audio</code> on Windows) instead.</dd>
             </div>
             <div class="ledger__row">
               <dt>Transcripts</dt>
@@ -521,16 +524,16 @@
           <p class="eyebrow"><span class="eyebrow__num">07</span> Install</p>
           <h2>Install in one command.</h2>
           <p class="lead lead--sm">
-            Linux/X11 for now, tested on KDE Plasma 5.27. Wayland hasn't been tested.
+            Linux/X11 (KDE Plasma 5.27 tested) and Windows 10/11 (beta). Wayland hasn't been tested.
           </p>
 
           <dl class="req">
-            <div><dt>OS</dt><dd>Linux with X11 (KDE Plasma 5.27 tested)</dd></div>
-            <div><dt>Audio</dt><dd>PipeWire — <code class="inline">pw-record</code>, <code class="inline">pactl</code></dd></div>
-            <div><dt>Python</dt><dd>3.12 — provisioned by the installer; the .deb bundles its own venv and needs system <code class="inline">python3.12</code></dd></div>
-            <div><dt>Rust</dt><dd>Not needed — prebuilt overlay and tray binaries ship in Releases (Rust 1.99.1 only to build from source)</dd></div>
-            <div><dt>Tools</dt><dd><code class="inline">xprop</code>, <code class="inline">git</code>; optionally <code class="inline">kdialog</code> (fallback preview) and <code class="inline">gdbus</code> (toasts)</dd></div>
-            <div><dt>Notes app</dt><dd>At least one — a folder is enough, or Notecraft, Anchor, a command, a webhook, a plugin</dd></div>
+            <div><dt>OS</dt><dd>Linux with X11 (KDE Plasma 5.27 tested) or Windows 10/11 (beta)</dd></div>
+            <div><dt>Audio</dt><dd>PipeWire on Linux — <code class="inline">pw-record</code>, <code class="inline">pactl</code>; WASAPI on Windows, built in</dd></div>
+            <div><dt>Python</dt><dd>3.12 — the Linux installer provisions it via <code class="inline">uv</code>; the Windows installer needs Python 3.12+ or <code class="inline">uv</code> on PATH. The .deb bundles its own venv and needs system <code class="inline">python3.12</code></dd></div>
+            <div><dt>Rust</dt><dd>Not needed — prebuilt overlay and tray binaries (Rune GUI) ship in Releases for Linux and Windows (Rust 1.99.1 only to build from source)</dd></div>
+            <div><dt>Tools</dt><dd>Linux: <code class="inline">xprop</code>, <code class="inline">git</code>; optionally <code class="inline">kdialog</code> (fallback preview) and <code class="inline">gdbus</code> (toasts). Windows: nothing required; <code class="inline">git</code> for repo and branch context</dd></div>
+            <div><dt>Notes app</dt><dd>A fresh install starts with the Markdown folder (<code class="inline">~/notes/daily</code>); add Notecraft, Anchor, a command, a webhook or a plugin in Settings → Add notes app</dd></div>
           </dl>
         </div>
 
@@ -539,7 +542,7 @@
             <div class="step-block__head">
               <span class="step-block__num">01</span>
               <div>
-                <h3>One command</h3>
+                <h3>Linux — one command</h3>
                 <p>Per-user, no sudo. Downloads the latest release (prebuilt tray and overlay), creates an isolated Python venv, installs <code class="inline">pushnote</code> into <code class="inline">~/.local/bin</code>, adds the systemd user units, icons and desktop entry, starts the services and runs <code class="inline">doctor</code>.</p>
               </div>
             </div>
@@ -559,7 +562,7 @@
             <div class="step-block__head">
               <span class="step-block__num">02</span>
               <div>
-                <h3>Or install the .deb</h3>
+                <h3>Linux — or install the .deb</h3>
                 <p>For Pop!_OS, Ubuntu and Debian. Bundles the app in <code class="inline">/opt/pushnote</code>, binaries in <code class="inline">/usr/bin</code>, icons, desktop entry and user units.</p>
               </div>
             </div>
@@ -568,8 +571,8 @@
                 <span class="code__name">Terminal</span>
                 <button class="copy" type="button" data-copy>Copy</button>
               </div>
-<pre><code># download pushnote_0.1.0_amd64.deb from Releases, then:
-sudo apt install ./pushnote_0.1.0_amd64.deb
+<pre><code># download pushnote_0.2.0_amd64.deb from Releases, then:
+sudo apt install ./pushnote_0.2.0_amd64.deb
 systemctl --user daemon-reload
 systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre>
             </div>
@@ -580,19 +583,43 @@ systemctl --user enable --now pushnote.service pushnote-tray.service</code></pre
             <div class="step-block__head">
               <span class="step-block__num">03</span>
               <div>
+                <h3>Windows 10/11 (beta)</h3>
+                <p>Download <code class="inline">pushnote-windows-x86_64.zip</code> from Releases, extract it, and in PowerShell run the installer. Per-user, no admin: it creates an isolated Python venv under <code class="inline">%LOCALAPPDATA%\Programs\pushnote</code> with the overlay and tray exes, adds <code class="inline">pushnote</code> to your PATH, creates Startup and Start Menu shortcuts (the daemon runs hidden via <code class="inline">pythonw</code>), starts them and runs <code class="inline">doctor</code>.</p>
+              </div>
+            </div>
+            <div class="code">
+              <div class="code__bar">
+                <span class="code__name">PowerShell</span>
+                <button class="copy" type="button" data-copy>Copy</button>
+              </div>
+<pre><code>powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1</code></pre>
+            </div>
+            <p class="caption caption--tight">Options: <code class="inline">-Update</code>, <code class="inline">-Uninstall</code>, <code class="inline">-Purge</code> (also removes config, state and kept audio; never notes folders), <code class="inline">-Gpu</code>, <code class="inline">-Help</code>. Needs Python 3.12+ or <code class="inline">uv</code> on PATH. Grab the zip from <a href="https://github.com/MikeCase/pushnote/releases/latest">Releases</a>.</p>
+            <dl class="hotkey" style="margin-top: 14px">
+              <div><dt>Preview</dt><dd>No <code class="inline">kdialog</code>: <code class="inline">preview.mode</code> is <code class="inline">overlay</code>, <code class="inline">auto</code> or <code class="inline">none</code>; without an overlay binary the note saves as-is</dd></div>
+              <div><dt>Context</dt><dd>Active window, terminal/git, editor and browser URL through the extension bridge work; selected text is Linux/X11 only</dd></div>
+              <div><dt>Toasts</dt><dd>Not shown yet on Windows — desktop notifications are log-only for now</dd></div>
+              <div><dt>GPU</dt><dd>Optional. <code class="inline">-Gpu</code> (or <code class="inline">pip install .[gpu-win]</code>) installs the NVIDIA CUDA runtime wheels into the venv — not bundled; without them transcription falls back to CPU</dd></div>
+            </dl>
+          </div>
+
+          <div class="step-block">
+            <div class="step-block__head">
+              <span class="step-block__num">04</span>
+              <div>
                 <h3>Choose your hotkey and notes app</h3>
-                <p>Open the tray icon → <strong>Settings</strong>. No KDE shortcut setup needed — the tray grabs the global shortcut itself.</p>
+                <p>Open the tray icon → <strong>Settings</strong>. No system shortcut setup needed — the tray registers the global shortcut itself.</p>
               </div>
             </div>
             <dl class="hotkey">
-              <div><dt>Hotkey</dt><dd><code class="inline">Settings → Hotkey → Record shortcut</code> — default <code class="inline">Meta+Alt+N</code>, e.g. <code class="inline">Ctrl+Alt+N</code></dd></div>
-              <div><dt>Notes apps</dt><dd><code class="inline">Settings → Notes apps → Add notes app</code> — Markdown/Obsidian, Notecraft, Anchor, Command, Webhook or a plugin</dd></div>
+              <div><dt>Hotkey</dt><dd><code class="inline">Settings → Hotkey → Record shortcut</code> — default <code class="inline">Meta+Alt+N</code> (<code class="inline">Win+Alt+N</code> on Windows), e.g. <code class="inline">Ctrl+Alt+N</code></dd></div>
+              <div><dt>Notes apps</dt><dd>A fresh install has one: the Markdown folder (<code class="inline">~/notes/daily</code>). <code class="inline">Settings → Notes apps → Add notes app</code> adds Notecraft, Anchor, Command, Webhook or a plugin — pick a type and its fields come pre-filled</dd></div>
             </dl>
           </div>
 
           <div class="step-block step-block--last">
             <div class="step-block__head">
-              <span class="step-block__num">04</span>
+              <span class="step-block__num">05</span>
               <div>
                 <h3>Check it</h3>
                 <p><code class="inline">doctor</code> checks binaries, config, hotkey, audio source, CUDA/model cache, the Notecraft CLI, Anchor reachability and the daemon socket.</p>
@@ -619,8 +646,8 @@ pushnote status</code></pre>
             <p class="eyebrow"><span class="eyebrow__num">08</span> Extend</p>
             <h2>New notes app? It's a Python file.</h2>
             <p class="lead lead--sm">
-              Drop a file in <code class="inline">~/.config/pushnote/plugins/</code> (or point
-              <code class="inline">PUSHNOTE_PLUGINS_DIR</code> at a folder) and restart the daemon.
+              Drop a file in <code class="inline">~/.config/pushnote/plugins/</code> (<code class="inline">%APPDATA%\pushnote\plugins</code> on Windows) or point
+              <code class="inline">PUSHNOTE_PLUGINS_DIR</code> at a folder, and restart the daemon.
               <code class="inline">@register</code> declares a type and its fields; Settings renders
               the form, Add notes app offers it, the daemon validates and saves the config, and the
               outbox retries its failures like any built-in sink.
@@ -692,7 +719,7 @@ pushnote status</code></pre>
             <img src="./assets/icons/pushnote.svg" width="30" height="30" alt="">
             <span>Pushnote</span>
           </a>
-          <p>A push-to-talk scratchpad for Linux desktops. Local transcription, a small preview card, and a bullet in your notes app.</p>
+          <p>A push-to-talk scratchpad for Linux and Windows desktops. Local transcription, a small preview card, and a bullet in your notes app.</p>
         </div>
         <div class="footer__cols">
           <div>
@@ -723,8 +750,8 @@ pushnote status</code></pre>
         </div>
       </div>
       <div class="footer__bottom">
-        <span>Linux · X11-focused · tested on KDE Plasma 5.27 · Pushnote 0.1.0</span>
-        <span>License: <a href="https://github.com/MikeCase/pushnote/blob/main/LICENSE">MIT</a>.</span>
+        <span>Linux/X11 (KDE Plasma 5.27 tested) · Windows 10/11 (beta) · Pushnote 0.2.0</span>
+        <span>License: <a href="https://github.com/MikeCase/pushnote/blob/main/LICENSE">MIT</a> · <a href="https://github.com/MikeCase/pushnote/blob/main/THIRD_PARTY_NOTICES.md">third-party notices</a>.</span>
       </div>
     </div>
   </footer>
