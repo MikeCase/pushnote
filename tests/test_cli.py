@@ -158,6 +158,9 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(cli.shutil, "which", lambda name: None)
     import pushnote.models as models_mod
+    import pushnote.sinks.notecraft as notecraft_mod
+
+    monkeypatch.setattr(notecraft_mod, "resolve_notecraft_cli", lambda: None)
 
     monkeypatch.setattr(
         models_mod,

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +34,50 @@ DEFAULT_PAGE_FORMAT = "cmgfm"
 DEFAULT_TIMEOUT_S = 15.0
 
 _CLI = "notecraft-cli"
+_CLI_EXE = "notecraft-cli.exe"
 _CONFLICT_MARKERS = ("changed in another window", "changed since loading")
+
+
+def _default_cli_paths() -> list[Path]:
+    """Default NoteCraft CLI locations on Windows (empty elsewhere)."""
+    if not paths.is_windows():
+        return []
+    candidates: list[Path] = []
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        raw = os.environ.get(var, "").strip()
+        if raw:
+            candidates.append(Path(raw) / "NoteCraft" / _CLI_EXE)
+    local = paths.localappdata_dir()
+    candidates.append(local / "Programs" / "NoteCraft" / _CLI_EXE)
+    candidates.append(local / "NoteCraft" / _CLI_EXE)
+    unique: list[Path] = []
+    seen: set[str] = set()
+    for path in candidates:
+        key = str(path).lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def resolve_notecraft_cli() -> str | None:
+    """Locate ``notecraft-cli`` on PATH, then in NoteCraft's Windows install dirs.
+
+    Resolved at call time (not cached) so installing NoteCraft later works
+    without restarting the daemon.
+    """
+    found = shutil.which(_CLI)
+    if found is None:
+        found = shutil.which(_CLI_EXE)
+    if found is not None:
+        return found
+    for candidate in _default_cli_paths():
+        try:
+            if candidate.is_file():
+                return str(candidate)
+        except OSError:
+            continue
+    return None
 
 
 @dataclass(frozen=True)
@@ -46,8 +91,13 @@ Runner = Callable[[list[str], float], CliResult]
 
 
 def _subprocess_runner(argv: list[str], timeout: float) -> CliResult:
+    command = list(argv)
+    if command and command[0] == _CLI:
+        resolved = resolve_notecraft_cli()
+        if resolved:
+            command[0] = resolved
     cp = subprocess.run(
-        argv,
+        command,
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -256,7 +306,14 @@ class NotecraftSink:
         try:
             return self._runner(self._argv(args), self.timeout)
         except FileNotFoundError as exc:
-            raise SinkError(f"notecraft: {_CLI} not found", retryable=False) from exc
+            hint = (
+                " (looked on PATH and default NoteCraft install folders)"
+                if paths.is_windows()
+                else ""
+            )
+            raise SinkError(
+                f"notecraft: {_CLI} not found{hint}", retryable=False
+            ) from exc
         except PermissionError as exc:
             raise SinkError(
                 f"notecraft: cannot run {_CLI}: {exc.strerror or exc}",

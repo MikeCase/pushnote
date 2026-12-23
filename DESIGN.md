@@ -258,6 +258,12 @@ launched from the desktop entry, or does the autostart need a wrapper? Verify
 before committing to path 1; if control mode is awkward, the markdown-folder
 sink stays the default and Notecraft becomes opt-in.
 
+Implementation note: the built sink shells out to `notecraft-cli` against the
+notebooks folder. On Windows the NoteCraft app installs `notecraft-cli.exe` in
+`C:\Program Files\NoteCraft` without adding it to `PATH`, so the CLI is resolved
+at call time from `PATH` first and then from NoteCraft's default install folders
+(see `resolve_notecraft_cli` in `sinks/notecraft.py`, reused by `doctor`).
+
 ### 7.2 Anchor (self-hosted)
 
 Anchor is a self-hosted Keep-style notes app (NestJS + Prisma + Postgres,

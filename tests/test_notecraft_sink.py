@@ -14,7 +14,8 @@ from pushnote.sinks import (
     available_sinks,
     create_sink,
 )
-from pushnote.sinks.notecraft import CliResult, parse_tree
+from pushnote.sinks import notecraft as notecraft_mod
+from pushnote.sinks.notecraft import CliResult, parse_tree, resolve_notecraft_cli
 
 CONFLICT_MSG = (
     "error: This page changed in another window or on disk. "
@@ -579,6 +580,177 @@ def test_lazy_when_cli_missing(tmp_path):
     )
     sink = create_sink(cfg)
     assert isinstance(sink, NotecraftSink)
+
+
+# ---------------------------------------------------------------------------
+# CLI resolution
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_cli_uses_path(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: False)
+    monkeypatch.setattr(
+        notecraft_mod.shutil,
+        "which",
+        lambda name: "/usr/bin/notecraft-cli" if name == "notecraft-cli" else None,
+    )
+    assert resolve_notecraft_cli() == "/usr/bin/notecraft-cli"
+
+
+def test_resolve_cli_tries_exe_on_path(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: True)
+    monkeypatch.setattr(
+        notecraft_mod.shutil,
+        "which",
+        lambda name: (
+            r"C:\Tools\notecraft-cli.exe" if name == "notecraft-cli.exe" else None
+        ),
+    )
+    assert resolve_notecraft_cli() == r"C:\Tools\notecraft-cli.exe"
+
+
+def test_resolve_cli_windows_default_install_dir(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: True)
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
+    monkeypatch.setattr(notecraft_mod.shutil, "which", lambda name: None)
+    expected = Path(r"C:\Program Files") / "NoteCraft" / "notecraft-cli.exe"
+    monkeypatch.setattr(
+        Path, "is_file", lambda self: str(self) == str(expected), raising=True
+    )
+    assert resolve_notecraft_cli() == str(expected)
+
+
+def test_resolve_cli_windows_program_files_x86_and_localappdata(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: True)
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.setenv("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
+    monkeypatch.setattr(notecraft_mod.shutil, "which", lambda name: None)
+    expected = Path(r"C:\Program Files (x86)") / "NoteCraft" / "notecraft-cli.exe"
+    monkeypatch.setattr(
+        Path, "is_file", lambda self: str(self) == str(expected), raising=True
+    )
+    assert resolve_notecraft_cli() == str(expected)
+
+    # Nothing in Program Files(x86) -> falls back to LOCALAPPDATA\Programs.
+    expected_local = (
+        Path(r"C:\Users\me\AppData\Local")
+        / "Programs"
+        / "NoteCraft"
+        / "notecraft-cli.exe"
+    )
+    monkeypatch.setattr(
+        Path, "is_file", lambda self: str(self) == str(expected_local), raising=True
+    )
+    assert resolve_notecraft_cli() == str(expected_local)
+
+
+def test_resolve_cli_prefers_path_over_default_dirs(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: True)
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setenv("LOCALAPPDATA", r"C:\Users\me\AppData\Local")
+    monkeypatch.setattr(
+        notecraft_mod.shutil,
+        "which",
+        lambda name: r"C:\Tools\notecraft-cli.exe" if name == "notecraft-cli" else None,
+    )
+    monkeypatch.setattr(Path, "is_file", lambda self: True, raising=True)
+    assert resolve_notecraft_cli() == r"C:\Tools\notecraft-cli.exe"
+
+
+def test_resolve_cli_posix_only_checks_path(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: False)
+    monkeypatch.setenv("ProgramFiles", "/opt/NoteCraft")
+    monkeypatch.setenv("LOCALAPPDATA", "/opt/local")
+    monkeypatch.setattr(notecraft_mod.shutil, "which", lambda name: None)
+    monkeypatch.setattr(Path, "is_file", lambda self: True, raising=True)
+    assert resolve_notecraft_cli() is None
+
+
+def test_resolve_cli_missing_returns_none(monkeypatch):
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: False)
+    monkeypatch.setattr(notecraft_mod.shutil, "which", lambda name: None)
+    assert resolve_notecraft_cli() is None
+
+
+def test_subprocess_runner_uses_resolved_cli(monkeypatch):
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(argv, 0, "ok\n", "")
+
+    monkeypatch.setattr(
+        notecraft_mod,
+        "resolve_notecraft_cli",
+        lambda: r"C:\NoteCraft\notecraft-cli.exe",
+    )
+    monkeypatch.setattr(
+        notecraft_mod, "no_window_kwargs", lambda: {"creationflags": 0x08000000}
+    )
+    monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
+    result = notecraft_mod._subprocess_runner(
+        ["notecraft-cli", "--notebooks", "/tmp/x", "tree"], 5.0
+    )
+    assert result == CliResult(0, "ok\n", "")
+    assert captured["argv"] == [
+        r"C:\NoteCraft\notecraft-cli.exe",
+        "--notebooks",
+        "/tmp/x",
+        "tree",
+    ]
+    assert captured["kwargs"]["timeout"] == 5.0
+    assert captured["kwargs"]["creationflags"] == 0x08000000
+    assert captured["kwargs"]["capture_output"] is True
+    assert captured["kwargs"]["text"] is True
+    assert captured["kwargs"]["check"] is False
+
+
+def test_subprocess_runner_keeps_logical_cli_when_unresolved(monkeypatch):
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        captured["kwargs"] = kwargs
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(notecraft_mod, "resolve_notecraft_cli", lambda: None)
+    monkeypatch.setattr(notecraft_mod, "no_window_kwargs", lambda: {})
+    monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
+    notecraft_mod._subprocess_runner(["notecraft-cli", "tree"], 2.0)
+    assert captured["argv"] == ["notecraft-cli", "tree"]
+
+
+def test_subprocess_runner_leaves_other_programs_alone(monkeypatch):
+    captured = {}
+
+    def fake_run(argv, **kwargs):
+        captured["argv"] = argv
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def fail_resolver():
+        raise AssertionError("resolver should not be called")
+
+    monkeypatch.setattr(notecraft_mod, "resolve_notecraft_cli", fail_resolver)
+    monkeypatch.setattr(notecraft_mod, "no_window_kwargs", lambda: {})
+    monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
+    notecraft_mod._subprocess_runner(["/usr/bin/other", "arg"], 2.0)
+    assert captured["argv"] == ["/usr/bin/other", "arg"]
+
+
+def test_missing_cli_windows_message_mentions_install_dirs(monkeypatch):
+    def runner(argv, timeout):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(notecraft_mod.paths, "is_windows", lambda: True)
+    sink = NotecraftSink({"notebooks": "/tmp/x"}, runner=runner)
+    with pytest.raises(SinkError) as excinfo:
+        sink.add_note(make_note())
+    assert excinfo.value.retryable is False
+    assert "notecraft-cli not found" in excinfo.value.message
+    assert "default NoteCraft install folders" in excinfo.value.message
 
 
 # ---------------------------------------------------------------------------

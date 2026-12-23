@@ -44,7 +44,9 @@ and offers **Retry queued notes**.
 - At least one notes backend — a fresh install starts with the **Markdown /
   Obsidian folder** sink enabled; add other apps in Settings → Notes apps:
   - **Markdown / Obsidian folder** — nothing extra
-  - **Notecraft** — the `notecraft-cli` binary
+  - **Notecraft** — the `notecraft-cli` binary (on Windows, `notecraft-cli.exe`
+    from the NoteCraft desktop app is auto-detected in its default install
+    folder, `C:\Program Files\NoteCraft`, even if it isn't on PATH)
   - **Anchor** — a running Anchor instance and an API token (default URL `http://localhost:3240`)
   - **Command / Webhook** — anything with a CLI or an HTTP endpoint
   - **Plugins** — drop a Python file in `~/.config/pushnote/plugins/`
@@ -240,7 +242,12 @@ Uses `notecraft-cli` directly on the notebooks folder (the app doesn't need to
 be running). The first capture creates the notebook, a `Daily` section, and a
 page titled `YYYY-MM-DD` (Markdown page, `.cmgfm`); later captures append to
 that page. Configure notebook name, section, notebooks folder, and page format
-(`cmgfm`, `html`, or empty for the app default) in Settings.
+(`cmgfm`, `html`, or empty for the app default) in Settings. An empty notebooks
+folder means NoteCraft's default notebooks folder on every OS. The CLI is found
+on `PATH`; on Windows, if it isn't there, Pushnote also checks NoteCraft's
+default install folders (`%ProgramFiles%\NoteCraft`,
+`%ProgramFiles(x86)%\NoteCraft`, `%LOCALAPPDATA%\Programs\NoteCraft`,
+`%LOCALAPPDATA%\NoteCraft`). `pushnote doctor` prints the resolved path.
 
 ### Anchor
 
@@ -372,7 +379,7 @@ dir = "~/notes/daily"
 # enabled = true
 # notebook = "Pushnote"
 # section = "Daily"
-# notebooks = ""                        # empty = notecraft's default notebooks folder
+# notebooks = ""                        # empty = NoteCraft's default notebooks folder (any OS)
 # page_format = "cmgfm"                 # cmgfm | html | "" (notebook default)
 #
 # [sinks.anchor]
@@ -529,6 +536,7 @@ cd overlay && cargo test && cargo build --release    # overlay + tray (Rune)
 - `spikes/` — M0 STT spike and M3 Anchor smoke script.
 - `browser-extension/` — companion extension that reports the active tab URL.
 - `docs/plugins.md` — guide to writing a sink plugin.
+- `docs/android.md` — plan for the standalone Android app (not built yet).
 - `examples/plugins/` — working example plugin.
 - `site/` — the landing page (GitHub Pages via `.github/workflows/pages.yml`).
 - `DESIGN.md` — design doc, decisions and protocol notes.

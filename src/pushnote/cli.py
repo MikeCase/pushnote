@@ -434,7 +434,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
             print(f"{tool}: {_which(tool)}")
 
-    notecraft = shutil.which("notecraft-cli")
+    from .sinks.notecraft import resolve_notecraft_cli
+
+    notecraft = resolve_notecraft_cli()
     if notecraft:
         version = _tool_version(notecraft)
         print(f"notecraft-cli: {notecraft}" + (f" [{version}]" if version else ""))

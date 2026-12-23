@@ -1914,6 +1914,7 @@ def test_notecraft_runner_gets_no_window(win, monkeypatch):
         captured["kwargs"] = kwargs
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+    monkeypatch.setattr(notecraft_mod, "resolve_notecraft_cli", lambda: None)
     monkeypatch.setattr(notecraft_mod.subprocess, "run", fake_run)
     result = notecraft_mod._subprocess_runner(["notecraft-cli", "tree"], 2.0)
     assert result.returncode == 0
