@@ -19,6 +19,7 @@ from . import paths
 
 DEFAULT_MARKDOWN_DIR = "~/notes/daily"
 DEFAULT_KEEP_DIR = "~/.local/share/pushnote/audio"
+WINDOWS_DEFAULT_KEEP_DIR = "%LOCALAPPDATA%/pushnote/audio"
 DEFAULT_OUTBOX_BACKOFF_S = [5, 15, 60, 300, 900, 3600]
 DEFAULT_SINK_ID = "notecraft"
 DEFAULT_ANCHOR_URL = "http://localhost:3240"
@@ -76,6 +77,10 @@ class ConfigError(Exception):
     """Raised when the config file cannot be read, parsed, or validated."""
 
 
+def default_keep_dir() -> str:
+    return WINDOWS_DEFAULT_KEEP_DIR if paths.is_windows() else DEFAULT_KEEP_DIR
+
+
 @dataclass
 class AudioConfig:
     source: str = ""
@@ -84,7 +89,7 @@ class AudioConfig:
     max_seconds: int = 300
     keep_audio: bool = False
     startup_skip_s: float = 0.6
-    keep_dir: str = DEFAULT_KEEP_DIR
+    keep_dir: str = field(default_factory=default_keep_dir)
 
 
 @dataclass

@@ -14,7 +14,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import paths
+from . import ipc, paths
 from .audio import AudioRecorder
 from .config import (
     PREVIEW_MODES,
@@ -60,6 +60,7 @@ class Daemon:
         notifier=None,
         snapshotter=None,
         socket_file: Path | str | None = None,
+        ipc_port: int | None = None,
         runtime_dir: Path | str | None = None,
         state_dir: Path | str | None = None,
         logger: logging.Logger | None = None,
@@ -95,6 +96,7 @@ class Daemon:
             if socket_file is not None
             else self.runtime_base / "pushnote.sock"
         )
+        self.ipc_port = int(ipc_port) if ipc_port is not None else paths.ipc_port()
         self.state_dir = Path(state_dir) if state_dir is not None else paths.state_dir()
 
         self.machine = StateMachine(debounce_s=debounce_s)
@@ -221,11 +223,39 @@ class Daemon:
             self.log.warning("could not write last.json: %s", exc)
 
     # ------------------------------------------------------------------
-    # socket server
+    # socket / TCP server
     # ------------------------------------------------------------------
+
+    @property
+    def endpoint(self) -> str:
+        return ipc.describe_endpoint(socket_file=self.socket_path, port=self.ipc_port)
 
     def bind(self) -> None:
         self.runtime_base.mkdir(parents=True, exist_ok=True)
+        if paths.is_windows():
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                except OSError:
+                    pass
+            try:
+                sock.bind((paths.DEFAULT_IPC_HOST, self.ipc_port))
+            except OSError as exc:
+                sock.close()
+                raise OSError(
+                    f"cannot listen on tcp {paths.DEFAULT_IPC_HOST}:{self.ipc_port}: "
+                    f"{exc} (is another pushnote daemon running? "
+                    "set PUSHNOTE_IPC_PORT to use another port)"
+                ) from exc
+            sock.listen(16)
+            sock.settimeout(0.2)
+            self._server = sock
+            self.log.info(
+                "IPC listening on tcp %s:%d", paths.DEFAULT_IPC_HOST, self.ipc_port
+            )
+            return
+
         try:
             os.chmod(self.runtime_base, 0o700)
         except OSError:
@@ -310,10 +340,11 @@ class Daemon:
                 sock.close()
             except OSError:
                 pass
-        try:
-            self.socket_path.unlink()
-        except OSError:
-            pass
+        if not paths.is_windows():
+            try:
+                self.socket_path.unlink()
+            except OSError:
+                pass
         self._stop_bridge()
         self._stop_outbox_worker()
         self._thread = None
@@ -851,7 +882,7 @@ class Daemon:
         if not src.exists():
             self.log.warning("could not keep recording: missing %s", src)
             return None
-        keep_dir = Path(self.cfg.audio.keep_dir).expanduser()
+        keep_dir = paths.expand_path(self.cfg.audio.keep_dir)
         try:
             created = not keep_dir.exists()
             keep_dir.mkdir(parents=True, exist_ok=True)

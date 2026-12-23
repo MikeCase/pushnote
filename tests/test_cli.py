@@ -200,7 +200,8 @@ def test_doctor_prints_sink_types_and_plugins(tmp_path, monkeypatch, capsys):
     keep_line = next(
         line for line in out.splitlines() if line.startswith("audio keep_dir:")
     )
-    assert "pushnote/audio" in keep_line
+    assert "pushnote" in keep_line.lower()
+    assert "audio" in keep_line.lower()
     assert "[keep_audio=false]" in keep_line
     assert "hotkey: Meta+Alt+N" in out
 

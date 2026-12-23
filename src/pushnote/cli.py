@@ -236,9 +236,9 @@ def cmd_daemon(args: argparse.Namespace) -> int:
 
     signal.signal(signal.SIGTERM, _handle_term)
     log.info(
-        "daemon starting pid=%d socket=%s config=%s sink=%s",
+        "daemon starting pid=%d endpoint=%s config=%s sink=%s",
         os.getpid(),
-        daemon.socket_path,
+        daemon.endpoint,
         cfg.path,
         cfg.sink,
     )
@@ -246,6 +246,10 @@ def cmd_daemon(args: argparse.Namespace) -> int:
         daemon.serve_forever()
     except KeyboardInterrupt:
         log.info("daemon stopping")
+    except OSError as exc:
+        log.error("daemon failed: %s", exc)
+        print(f"pushnote: {exc}", file=sys.stderr)
+        return 1
     finally:
         signal.signal(signal.SIGTERM, previous)
         daemon.stop()
@@ -359,7 +363,17 @@ def _model_cache_info(model: str) -> tuple[str | None, Path | None]:
     return repo_id, cache
 
 
+def _package_version(name: str) -> str:
+    try:
+        from importlib import metadata
+
+        return metadata.version(name)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
+    windows = paths.is_windows()
     print(f"pushnote {__version__}")
     cfg_path = paths.config_path()
     cfg = None
@@ -372,9 +386,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             for iid, block in cfg.sinks.items()
             if isinstance(block, dict) and block.get("enabled", True)
         ]
+        source_label = "(default input)" if windows else "(PipeWire default)"
         print(
             f"  sink={cfg.sink} enabled={','.join(enabled_ids)} "
-            f"source={cfg.audio.source or '(PipeWire default)'} "
+            f"source={cfg.audio.source or source_label} "
             f"stt.model={cfg.stt.model} stt.device={cfg.stt.device} "
             f"preview.mode={cfg.preview.mode} preview.timeout_s={cfg.preview.timeout_s:g}"
         )
@@ -385,16 +400,35 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from .config import DEFAULT_HOTKEY
 
     overlay_bin = resolve_overlay_bin(cfg.preview.overlay_bin if cfg else "")
+    fallback_label = "save-as-is fallback" if windows else "kdialog/save-as-is fallback"
     print(
         f"overlay: {overlay_bin or 'MISSING'}"
-        + (" [found]" if overlay_bin else " [not found — kdialog/save-as-is fallback]")
+        + (f" [found]" if overlay_bin else f" [not found — {fallback_label}]")
     )
 
     hotkey_value = cfg.hotkey.toggle if cfg is not None else DEFAULT_HOTKEY
     print(f"hotkey: {hotkey_value or '(disabled)'}")
 
-    for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
-        print(f"{tool}: {_which(tool)}")
+    if windows:
+        print(f"git: {_which('git')}")
+        sounddevice_version = _package_version("sounddevice")
+        print(
+            "sounddevice: "
+            + (sounddevice_version or "MISSING (audio capture unavailable)")
+        )
+        from .probe import list_audio_sources
+
+        sources = list_audio_sources(cfg.audio.source if cfg else "")
+        if sources:
+            print(
+                "audio inputs: "
+                + ", ".join(f"{item.get('id')}={item.get('label')}" for item in sources)
+            )
+        else:
+            print("audio inputs: none found")
+    else:
+        for tool in ("pw-record", "kdialog", "notify-send", "gdbus", "xprop", "git"):
+            print(f"{tool}: {_which(tool)}")
 
     notecraft = shutil.which("notecraft-cli")
     if notecraft:
@@ -449,7 +483,12 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"token_file={anchor_token_file} [{token_state}]"
     )
 
-    print(f"default source: {_default_source()}")
+    if windows:
+        from .probe import default_input_name
+
+        print(f"default input: {default_input_name() or 'unknown'}")
+    else:
+        print(f"default source: {_default_source()}")
     print(f"cuda devices (ctranslate2): {_cuda_device_count()}")
 
     model = cfg.stt.model if cfg else "large-v3-turbo"
@@ -472,23 +511,30 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Exception:  # noqa: BLE001
         pass
     if cfg is not None:
-        keep_dir = Path(cfg.audio.keep_dir).expanduser()
+        keep_dir = paths.expand_path(cfg.audio.keep_dir)
         print(
             f"audio keep_dir: {keep_dir} "
             f"[keep_audio={str(cfg.audio.keep_audio).lower()}]"
         )
 
-    sock = paths.socket_path()
+    endpoint = ipc.describe_endpoint()
     try:
         resp = ipc.request("status", timeout=0.3)
-        print(f"daemon: running at {sock} (state={resp.get('state', '?')})")
+        print(f"daemon: running at {endpoint} (state={resp.get('state', '?')})")
     except ipc.IpcError:
-        print(f"daemon: not running ({sock})")
+        print(f"daemon: not running ({endpoint})")
 
-    print("KDE shortcut setup:")
-    print("  System Settings → Shortcuts → Custom → New → Command")
-    print("  Command: pushnote toggle")
-    print("  Trigger: Meta+Alt+N (suggested)")
+    if windows:
+        print("Windows hotkey:")
+        print(
+            "  Set the shortcut in the Pushnote tray app "
+            "(or any shortcut running `pushnote toggle`)."
+        )
+    else:
+        print("KDE shortcut setup:")
+        print("  System Settings → Shortcuts → Custom → New → Command")
+        print("  Command: pushnote toggle")
+        print("  Trigger: Meta+Alt+N (suggested)")
     return 0
 
 
@@ -549,7 +595,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configure_stdio() -> None:
+    """Use UTF-8 on Windows pipes/consoles so unicode output never crashes."""
+    if not paths.is_windows():
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     handler = getattr(args, "handler", None)

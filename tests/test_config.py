@@ -1,3 +1,5 @@
+import sys
+
 import pytest
 
 from pushnote import paths
@@ -13,7 +15,11 @@ def test_missing_file_uses_defaults(tmp_path):
     assert cfg.audio.max_seconds == 300
     assert cfg.audio.keep_audio is False
     assert cfg.audio.startup_skip_s == 0.6
-    assert cfg.audio.keep_dir == "~/.local/share/pushnote/audio"
+    assert cfg.audio.keep_dir == (
+        "%LOCALAPPDATA%/pushnote/audio"
+        if sys.platform == "win32"
+        else "~/.local/share/pushnote/audio"
+    )
     assert cfg.stt.model == "large-v3-turbo"
     assert cfg.stt.device == "cuda"
     assert cfg.stt.compute_type == "float16"

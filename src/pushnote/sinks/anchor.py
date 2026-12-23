@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .. import paths
 from ..formatter import render_bullet
 from ..note import Note
 from .base import Receipt, SinkError
@@ -222,7 +223,7 @@ class AnchorSink:
         raw_base = str(base_url or DEFAULT_BASE_URL)
         self.base_url = raw_base.rstrip("/")
         raw_token_file = str(token_file or DEFAULT_TOKEN_FILE)
-        self.token_file = Path(raw_token_file).expanduser()
+        self.token_file = paths.expand_path(raw_token_file)
         if tag is None:
             self.tag = DEFAULT_TAG
         else:

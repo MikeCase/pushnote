@@ -5,9 +5,69 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
-from typing import Any
+
+from . import paths
 
 log = logging.getLogger("pushnote.probe")
+
+
+def _sounddevice_module():
+    """Import sounddevice lazily (tests monkeypatch this hook)."""
+    import sounddevice  # noqa: PLC0415
+
+    return sounddevice
+
+
+def _dev_field(dev, key: str, default=None):
+    if hasattr(dev, "get"):
+        try:
+            return dev.get(key, default)
+        except Exception:  # noqa: BLE001
+            pass
+    return getattr(dev, key, default)
+
+
+def parse_sounddevice_devices(devices, configured: str = "") -> list[dict[str, str]]:
+    """Build ``{id, label}`` input list from ``sounddevice.query_devices()``.
+
+    Ids are the sounddevice device indices as strings, which the capture
+    backend accepts directly as ``audio.source`` (as does a name substring).
+    """
+    sources: list[dict[str, str]] = []
+    try:
+        items = list(devices or [])
+    except TypeError:
+        return _with_configured([], configured)
+    for index, dev in enumerate(items):
+        try:
+            channels = int(_dev_field(dev, "max_input_channels", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if channels <= 0:
+            continue
+        name = str(_dev_field(dev, "name", "") or "").strip()
+        sources.append({"id": str(index), "label": name or f"Input {index}"})
+    return _with_configured(sources, configured)
+
+
+def _list_windows_sources(configured: str) -> list[dict[str, str]]:
+    try:
+        sd = _sounddevice_module()
+        return parse_sounddevice_devices(sd.query_devices(), configured)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("sounddevice probe failed: %s", exc)
+        return _with_configured([], configured)
+
+
+def default_input_name() -> str:
+    """Best-effort name of the default input device on Windows."""
+    try:
+        sd = _sounddevice_module()
+        info = sd.query_devices(kind="input")
+        return str(_dev_field(info, "name", "") or "").strip()
+    except Exception as exc:  # noqa: BLE001
+        log.debug("default input probe failed: %s", exc)
+        return ""
 
 
 def parse_pactl_json(payload: str, configured: str = "") -> list[dict[str, str]]:
@@ -94,6 +154,8 @@ def list_audio_sources(
     configured: str = "", timeout: float = 1.5
 ) -> list[dict[str, str]]:
     """List input sources with best-effort labels; never raises."""
+    if paths.is_windows():
+        return _list_windows_sources(configured)
     try:
         cp = subprocess.run(
             ["pactl", "-f", "json", "list", "sources"],

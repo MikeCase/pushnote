@@ -1,6 +1,7 @@
 import copy
 import json
 import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -40,7 +41,11 @@ def test_config_to_dict_full_schema():
         "max_seconds": 300,
         "keep_audio": False,
         "startup_skip_s": 0.6,
-        "keep_dir": "~/.local/share/pushnote/audio",
+        "keep_dir": (
+            "%LOCALAPPDATA%/pushnote/audio"
+            if sys.platform == "win32"
+            else "~/.local/share/pushnote/audio"
+        ),
     }
     assert d["stt"] == {
         "model": "large-v3-turbo",
@@ -131,7 +136,8 @@ def test_save_config_writes_new_schema_and_roundtrips(tmp_path):
     target = tmp_path / "nested" / "config.toml"
     written = save_config(cfg, target)
     assert written == target
-    assert oct(target.stat().st_mode & 0o777) == "0o600"
+    if sys.platform != "win32":
+        assert oct(target.stat().st_mode & 0o777) == "0o600"
     raw = tomllib.loads(target.read_text(encoding="utf-8"))
     assert "enabled_sinks" not in raw
     assert raw["sink"] == "notecraft"
@@ -534,6 +540,15 @@ def test_parse_pactl_text_filters_monitors():
 
 
 def test_list_audio_sources_never_raises(monkeypatch):
+    import pushnote.probe as probe_mod
+
+    if sys.platform == "win32":
+
+        def no_sounddevice():
+            raise ImportError("sounddevice missing")
+
+        monkeypatch.setattr(probe_mod, "_sounddevice_module", no_sounddevice)
+
     def boom(*args, **kwargs):
         raise FileNotFoundError("pactl")
 

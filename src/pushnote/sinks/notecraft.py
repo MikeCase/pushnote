@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from .. import paths
 from ..formatter import SUFFIX_FIELDS, render_bullet
 from ..note import Note
 from .base import Receipt, SinkError
@@ -220,7 +221,7 @@ class NotecraftSink:
         self.section = str(section or DEFAULT_SECTION)
         raw_notebooks = str(notebooks or "").strip()
         self.notebooks: Path | None = (
-            Path(raw_notebooks).expanduser() if raw_notebooks else None
+            paths.expand_path(raw_notebooks) if raw_notebooks else None
         )
         fmt = (
             str(page_format if page_format is not None else DEFAULT_PAGE_FORMAT)

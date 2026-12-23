@@ -6,7 +6,9 @@ requires-python = ">=3.12"
 dependencies = [
     "faster-whisper>=1.1",
     "numpy>=1.26",
-    "python-xlib>=0.33",
+    "python-xlib>=0.33; sys_platform != 'win32'",
+    "psutil; sys_platform == 'win32'",
+    "sounddevice>=0.5; sys_platform == 'win32'",
     "tomli-w>=1.0",
 ]
 

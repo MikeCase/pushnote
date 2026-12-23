@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from .. import paths
 from ..config import DEFAULT_MARKDOWN_DIR
 from ..formatter import render_bullet
 from ..note import Note
@@ -45,7 +46,7 @@ class MarkdownSink:
             directory = dir
         else:
             directory = block.get("dir", DEFAULT_MARKDOWN_DIR)
-        self.dir = Path(str(directory or DEFAULT_MARKDOWN_DIR)).expanduser()
+        self.dir = paths.expand_path(str(directory or DEFAULT_MARKDOWN_DIR))
 
     def _path_for(self, note: Note) -> Path:
         day = note.created_at.strftime("%Y-%m-%d")
