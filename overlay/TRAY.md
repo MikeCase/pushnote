@@ -374,6 +374,12 @@ python3 packaging/icons/generate.py   # redraw every icon and preview
   by Task Scheduler or another non-foreground launcher, because Windows' foreground lock
   restricts `SetForegroundWindow`; opening it from the tray menu or a foreground terminal brings
   it up as usual.
+- On Windows the tray calls `AllowSetForegroundWindow(ASFW_ANY)` from its `WM_HOTKEY` handler
+  before toggling: that handler holds foreground activation permission, and the
+  daemon-spawned preview overlay otherwise cannot take the foreground through Rune's
+  `request_keys`. Windows revokes the grant on the next user input, so a keystroke or click
+  elsewhere between the hotkey press and the overlay showing (for example during a manual stop)
+  leaves the card without keyboard focus until clicked.
 - The global shortcut is grabbed with X11 `XGrabKey` on Linux (needs an X11 display; on Wayland
   without Xwayland it logs `hotkey unavailable: no X11 display` and the tray keeps working) and
   with `RegisterHotKey` on Windows. A combination another client already owns — KDE's custom

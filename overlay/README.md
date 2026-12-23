@@ -151,8 +151,11 @@ up there with a short `timeout_s` (around 0.1 s). In the real window it fires on
   `KeyPolicy::OnDemand` takes the foreground only when Windows' foreground lock allows the
   process (the process recently had user input or was granted the right by
   `AllowSetForegroundWindow`); a click on the card always focuses it, and showing alone never
-  steals focus when Windows refuses. If the daemon spawns the overlay while nothing has
-  foreground permission, the card may appear without keyboard focus until clicked.
+  steals focus when Windows refuses. The tray grants foreground permission (`ASFW_ANY`) from
+  its `WM_HOTKEY` handler on every hotkey press, so the daemon-spawned overlay normally takes
+  focus via Rune's `request_keys`. Windows revokes that grant on the next user input, so a
+  keystroke or click elsewhere between the hotkey press and the overlay showing (for example
+  during a manual stop) makes the card appear without keyboard focus until clicked.
 - On X11 Rune may log `transparency unavailable ... drawing it opaque` to stderr on startup;
   on the target desktop (KWin, compositing on) the card still renders with rounded corners and
   a drop shadow, as verified in a live session.

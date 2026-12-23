@@ -807,7 +807,9 @@ mod win32 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        ASFW_ANY, AllowSetForegroundWindow, MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY,
+    };
 
     use super::{
         Accelerator, Command, HotkeyStatus, Job, POLL_EVERY, Receiver, Sender, TryRecvError,
@@ -871,6 +873,22 @@ mod win32 {
                     break;
                 }
                 if msg.message == WM_HOTKEY && active.is_some() {
+                    // Windows grants foreground activation permission to the process whose
+                    // WM_HOTKEY handler runs (this thread). The preview overlay is spawned by
+                    // the background Python daemon, which has no such permission, so Rune's
+                    // OnDemand `SetForegroundWindow` would be refused and the card would appear
+                    // without keyboard focus. Hand the permission to any process now so the
+                    // overlay the daemon is about to spawn can take the foreground via Rune's
+                    // `request_keys`. The grant is revoked by the next user input, so
+                    // re-granting on every press covers both starting and manually stopping a
+                    // recording; the common auto-stop case works as long as the user doesn't
+                    // type or click elsewhere between the hotkey press and the overlay showing.
+                    if unsafe { AllowSetForegroundWindow(ASFW_ANY) } == 0 {
+                        let code = unsafe { GetLastError() };
+                        eprintln!(
+                            "pushnote-tray: AllowSetForegroundWindow failed (error {code})"
+                        );
+                    }
                     let _ = jobs.send(Job::Toggle);
                 }
             }
