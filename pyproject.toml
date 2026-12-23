@@ -1,6 +1,6 @@
 [project]
 name = "pushnote"
-version = "0.2.4"
+version = "0.2.5"
 description = "Push-to-talk scratchpad daemon"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
